@@ -1,263 +1,273 @@
-# MCP Went Stateless. But Wait — How Does It Know the History?
+# MCP Went Stateless. So I Killed My Server Mid-Conversation to See What Happens
 
 *The 2026-07-28 revision of the Model Context Protocol deleted sessions,
-the handshake, and server-initiated requests. Here's what actually
-replaced them — explained with a demo you can run in one command, three
-server processes, and a deliberately dumb load balancer.*
+the handshake, and server-initiated requests. To find out what actually
+replaced them, I built a tiny serverless platform on my laptop, ran the
+old protocol and the new protocol against it with the official Python
+SDK — and made a point of killing server instances at the worst possible
+moments.*
 
 ---
 
 On July 28th, 2026, the Model Context Protocol shipped its largest
 revision since launch. The headline: **MCP is now stateless.** No more
 `initialize` handshake. No more `Mcp-Session-Id`. No more held-open SSE
-stream waiting for the server to speak. Every request is self-contained,
-and any server instance can answer any of them.
+stream waiting for the server to speak.
 
-When I first read that, one question jumped out — the same one I've since
-seen everywhere the change is discussed:
+When I first read that, one question jumped out — the same one I've seen
+everywhere the change is discussed:
 
 > *"How can it be stateless? How does it know the history?"*
 
-It's a fair question, and the answer is the key to the whole redesign. So
-instead of just reading the spec, I built a small demo: a complete MCP
-server in ~300 lines of dependency-free Python, three copies of it behind
-a round-robin load balancer, and a client that narrates its way through
-the new protocol in five acts. This article walks through them.
+The answer turns out to be the key to the whole redesign, and it's best
+seen by breaking things. So my demo is deliberately hostile
+infrastructure: a little local FaaS that starts with **zero** server
+instances, cold-starts a real `uvicorn` process when a request arrives,
+and kills any instance that sits idle for four seconds. Then one narrated
+client runs both protocol eras against it, using nothing but the official
+`mcp` SDK (2.0.0) — which conveniently still speaks both.
 
-*(Code: the demo is a single folder — `server.py`, `balancer.py`,
-`client.py`, `run_demo.sh`. Everything shown below is real output.)*
+Everything below is genuine output from one run. The run cold-started
+eight instances and killed seven of them.
 
 ## Two kinds of "state" — only one of them died
 
-The confusion comes from the word "history" meaning two different things.
+First, the question above. "History" means two different things here.
 
 **Conversation history — what you and the model have said — was never
 MCP's job.** The transcript lives in the client: Claude, your IDE, your
 agent loop. When the model decides to call a tool, the client sends *that
-one call* to the MCP server, gets a result, and moves on. The server
-never held your conversation. Nothing about that changes.
+one call* to the MCP server. The server never held your conversation, so
+going stateless changes nothing about it.
 
-What the old protocol *did* hold was **connection state**. Before doing
-anything useful, a client had to perform a handshake: send `initialize`,
-negotiate a protocol version and capabilities, receive a session ID, and
-then present that session ID on every subsequent request. The server
-process that answered your handshake was the only process that knew your
-session existed. Worse, servers could initiate their own requests back at
-the client (to ask the user a question mid-tool-call, for example), which
-required an open SSE stream pinned to — again — that one process.
+What the old protocol *did* hold was **connection state**. A client had
+to handshake first: send `initialize`, negotiate versions and
+capabilities, receive a session ID, and present it on every later
+request — which therefore had to reach the *one process* that remembered
+the session. And because servers could initiate requests back at the
+client mid-tool-call, an SSE stream had to stay open to that same
+process. Sessions and streams are exactly the things load balancers and
+serverless platforms refuse to respect.
 
-That's poison for modern infrastructure. Load balancers want to send each
-request to whichever instance is free. Serverless platforms want to kill
-your process the moment it goes idle and cold-start a fresh one somewhere
-else. Every piece of the old design fought that; the new revision
-surrenders to it, beautifully.
+## Act 1: The old pattern meets a serverless platform
 
-## Act 1: The first request ever sent is a real request
-
-Under 2026-07-28 there is no handshake to perform. The first packet my
-client ever sends is `tools/list`, and it carries everything a server
-needs to answer it — protocol version, client identity, client
-capabilities — in a `_meta` block inside the request itself:
-
-```json
-{
-  "jsonrpc": "2.0", "id": 1, "method": "tools/list",
-  "params": {
-    "_meta": {
-      "io.modelcontextprotocol/protocolVersion": "2026-07-28",
-      "io.modelcontextprotocol/clientInfo": {"name": "narrated-demo-client", "version": "1.0.0"},
-      "io.modelcontextprotocol/clientCapabilities": {"elicitation": {}}
-    }
-  }
-}
-```
-
-What used to be negotiated once and remembered by one process is now
-simply *restated on every request* — a few hundred bytes of overhead in
-exchange for never needing to remember anything.
-
-The response carries something new, too:
+The SDK's `Client(url, mode="legacy")` speaks the pre-2026 protocol
+byte-identically. Against my platform, the handshake triggers a cold
+start, a session is minted, and a tool call works fine:
 
 ```text
-HTTP 200 -> 6 tools: whoami, book_flight, start_report, get_report, ...
-The result is CACHEABLE: ttlMs=300000 scope=public.
+[faas 19:50:00] COLD-START i1 (pid 1836655) ready in 916ms
+Created new transport with session ID: 6c577906d7f2...
+  -> instance=i1 (alive 0.1s)
 ```
 
-List results now declare cache lifetimes. Since there's no session for a
-tool catalog to be scoped to, a client can cache it across reconnects —
-no more re-fetching every tool list on every startup.
-
-## Act 2: Any instance can answer anything
-
-My demo runs three identical instances — `blue`, `green`, `red` — behind
-a round-robin balancer that distributes requests with zero awareness of
-what they contain. Six identical `whoami` calls:
+Then the client does the most natural thing in the world: nothing, for
+six seconds. A serverless platform reads idleness as "scale to zero."
 
 ```text
-instance=green (this process has served 1 requests)
-instance=red   (this process has served 1 requests)
-instance=blue  (this process has served 2 requests)
-instance=green (this process has served 2 requests)
-instance=red   (this process has served 2 requests)
-instance=blue  (this process has served 3 requests)
+[faas 19:50:05] REAP  i1 idle 4s -> killed (fleet now 0)
 ```
 
-Three different processes, taking turns, and nothing breaks — because
-there is no session to break. Under the old spec this exact setup would
-fail on the second request: your session ID would land on an instance
-that had never heard of you.
-
-Notice each instance counting only its own requests. Process memory still
-*exists* — it's just no longer usable as coordination. Which is precisely
-the property that lets a serverless platform scale you from zero to fifty
-instances and back without asking.
-
-## Act 3: The clever bit — multi round-trip requests
-
-Here's where it gets interesting. Some tools genuinely need to pause
-mid-call: "this booking needs user approval," "which of these three
-accounts did you mean?" The old spec handled this with a *server-initiated
-request* pushed down that open SSE stream — the mechanism most
-responsible for pinning MCP to stateful deployments.
-
-The new mechanism is called **Multi Round-Trip Requests (MRTR)**, and
-it's an elegant inversion: instead of the server reaching out, it simply
-*returns early*, saying "I can't finish without input — here's what I
-need." My demo's `book_flight` tool does exactly that:
-
-```json
-{
-  "resultType": "input_required",
-  "inputRequests": {
-    "seat_choice": {
-      "method": "elicitation/create",
-      "params": {"message": "Booking AMS->TYO: window or aisle?", ...}
-    }
-  },
-  "requestState": "eyJvcmlnaW4iOiAiQU1TIiwgImRlc3RpbmF0aW9uIjog..."
-}
-```
-
-The HTTP request is now *over*. No stream stays open; no process waits.
-The client shows the question to the user, and then retries the same tool
-call — as a brand-new, independent request — with the answer attached and
-that `requestState` blob echoed back untouched.
-
-And look what happened when my client did that:
+Our session lived in that process's memory. The next tool call
+cold-starts a fresh instance, which answers honestly:
 
 ```text
-Round trip 2 -> Booked AMS->TYO (window seat, fare 437.00 EUR).
-Quote taken by instance 'green', booking completed by instance 'red'.
+  -> MCPError: Session not found
 ```
 
-The pause happened on `green`. The completion happened on `red`. The fare
-quote survived the hop because the server never stored it — it sealed the
-quote *inside* `requestState` and made the client carry it. The blob is
-opaque to the client (mine is base64 JSON plus an HMAC signature; the
-spec explicitly allows encrypted blobs) and the server rejects any
-tampering:
+That error is not a contrived failure — it is precisely why remote MCP
+servers have needed sticky load balancers and always-on processes until
+now. Session affinity was load-bearing.
+
+## Act 2: The new pattern on the same platform
+
+Switch the same SDK client to `mode="2026-07-28"` and the handshake is
+simply gone. The first packet is a real request (`tools/list`), because
+every request now carries its own protocol version, client identity, and
+capabilities in `_meta` — restated every time, remembered never. Three
+concurrent calls scale the fleet out; the platform routes each to
+whatever process is free:
 
 ```text
-Tampered retry -> requestState failed integrity check — rejected
+  -> instance=i2 (alive 1.3s)
+  -> instance=i3 (alive 1.2s)
+  -> instance=i4 (alive 1.3s)
 ```
 
-That rejection isn't optional politeness — the spec *requires* servers to
-treat `requestState` as attacker-controlled input and protect its
-integrity whenever it influences anything that matters, with a TTL and
-principal binding to prevent replay. State didn't disappear; it moved
-into the request itself, signed and sealed.
-
-## Act 4: But some state really must persist
-
-Long-running jobs, shopping carts, pagination cursors — some things
-genuinely outlive a single request. The stateless answer: **mint a
-handle, persist under it in a real datastore, and let the client carry
-the handle** as an ordinary tool argument.
-
-My demo first shows the anti-pattern — storing a job in a Python dict:
+Then the fleet idles back to **zero**, and the *same client object*
+keeps working — the next request just pays a ~500ms cold start. There was
+no session to lose:
 
 ```text
-(naive) stored job in the process memory of instance 'green'. handle=naive_0d5dcd8d
--> unknown handle naive_0d5dcd8d — instance 'red' has never heard of it
-   (it lives in another process's memory)
+[faas] REAP  i3 idle 4s -> killed (fleet now 0)
+  -> instance=i5 (alive 0.0s)
 ```
 
-This is the bug class the old protocol quietly encouraged: it *worked* in
-every single-instance test and died the day you added a second replica.
-The same flow, with the handle backed by a shared store (SQLite in my
-demo, standing in for Postgres or Redis):
+Worth noticing: my platform routes and rate-limit-logs every request by
+reading the new `Mcp-Method` / `Mcp-Name` HTTP headers only — it never
+parses a JSON body. The spec mirrors those fields out of the body exactly
+so that gateways, WAFs, and rate limiters can apply per-tool policy as
+plain HTTP metadata, and requires servers to reject header/body
+mismatches so nobody can lie to the gateway.
+
+## Act 3: A mid-call question that outlives the instance asking it
+
+Here's the mechanism that impressed me most. Some tools genuinely must
+pause mid-call — "window or aisle?", "approve this transfer?". The old
+spec did this with a server-initiated request pushed down that open SSE
+stream: the exact feature that pinned MCP to stateful deployments.
+
+The replacement is **Multi Round-Trip Requests (MRTR)**. In the official
+SDK, the server code barely acknowledges it exists. The seat question is
+a *dependency* of the tool:
+
+```python
+class SeatChoice(BaseModel):
+    seat: Literal["window", "aisle"]
+
+def choose_seat(origin: str, destination: str) -> Elicit[SeatChoice]:
+    return Elicit(f"Booking {origin}->{destination}: window or aisle?", SeatChoice)
+
+@server.tool()
+def book_flight(
+    origin: str,
+    destination: str,
+    seat: Annotated[SeatChoice, Resolve(choose_seat)],
+) -> str:
+    return f"Booked {origin}->{destination}, {seat.seat} seat, ..."
+```
+
+The tool body reads like straight-line code. But on the wire, round 1
+returns `resultType: "input_required"` plus a `requestState` — the
+server's mid-call context (route, fare, the pending question) sealed into
+an opaque AES-GCM blob that the **client** carries — and then the HTTP
+request *ends*. No stream. No waiting process.
+
+So I made the user slow. The elicitation callback in my demo "thinks"
+for six seconds — long past the idle TTL. The platform kills the
+instance that asked the question while the question is still open:
 
 ```text
-Report on 'statelessness' started by instance 'blue'. handle=job_2abf2449
--> Report on 'statelessness' ready. (started on 'blue', fetched from 'green')
+[user is asked] "Booking AMS->TYO: window or aisle?"
+[faas] ROUTE  tools/call  book_flight  -> i5
+[faas] REAP   i5 idle 4s -> killed (fleet now 0)
+[user answers] "window"
+[faas] COLD-START i6 (pid 1837685) ready in 548ms
+[faas] ROUTE  tools/call  book_flight  -> i6
+  -> Booked AMS->TYO, window seat, fare 437.00 EUR.
+     Finalized by instance 'i6'. Reference: FD-B299B0
 ```
 
-Nothing profound — this is how well-built REST APIs have worked for
-twenty years. The news is that MCP now *matches* that shape instead of
-fighting it. There's even a formal Tasks extension for the long-running
-case, with `tasks/get` polling built on exactly this pattern.
+The instance that asked is dead. A process that did not exist when the
+question was asked unseals the state and completes the booking. The
+client's SDK drove the retry automatically; the tool author wrote none of
+it.
 
-## Act 5: Headers that infrastructure can act on
+One production detail matters enormously here: every instance must share
+the request-state key —
 
-One more quietly consequential change. A `tools/call` request now mirrors
-its method and tool name into HTTP headers:
-
-```http
-POST /mcp HTTP/1.1
-MCP-Protocol-Version: 2026-07-28
-Mcp-Method: tools/call
-Mcp-Name: book_flight
+```python
+server = MCPServer(
+    "flight-desk",
+    request_state_security=RequestStateSecurity(keys=[SHARED_KEY], ttl=600),
+)
 ```
 
-My load balancer logs and routes every request by reading those headers
-alone — it never parses a body. In production that means gateways, WAFs,
-and rate limiters can apply per-tool policy ("only 10 `execute_sql` calls
-per minute per tenant") as plain HTTP metadata, no deep packet inspection
-required.
+The SDK also offers `RequestStateSecurity.ephemeral()`, a per-process
+key — which would have failed this exact scenario. Ephemeral keys are the
+last place session-affinity thinking can hide. The spec is strict about
+the blob for good reason: it round-trips through the client, so servers
+must treat it as attacker-controlled — integrity-protect it, expire it,
+bind it to the principal. The SDK's default codec does all three.
 
-The obvious attack — lie in the header to slip past the gateway, put the
-real payload in the body — is closed by making validation mandatory. The
-body is the source of truth, and a mismatch is a hard error:
+## Act 4: State that genuinely must persist
+
+Long-running jobs, carts, cursors — some state outlives any request. The
+stateless answer is the one good REST APIs have used for decades: mint a
+**handle**, persist under it in a shared datastore, let the client carry
+the handle as an ordinary argument. My demo runs the anti-pattern first —
+a job stored in a Python dict:
 
 ```text
-HTTP 400, error -32020:
-HeaderMismatch: Mcp-Name header 'book_flight' does not match body name 'whoami'
+ANTI-PATTERN: stored in the memory of instance 'i6', handle=naive_1b8cd80d
+[faas] REAP  i6 idle 4s -> killed (fleet now 0)
+  -> unknown handle naive_1b8cd80d — instance 'i7' has never heard of it
+     (it lived in a process that no longer exists)
 ```
+
+This is the bug class the old protocol quietly encouraged: it works in
+every single-instance test and dies the day a second replica — or a
+reaper — appears. Same flow with the handle in SQLite (standing in for
+Postgres/Redis):
+
+```text
+DONE RIGHT: started by instance 'i7', handle=job_3c203039
+[faas] REAP  i7 idle 4s -> killed (fleet now 0)
+  -> report 'statelessness' ready (started on 'i7', fetched from 'i8')
+```
+
+## Act 5: MCP Apps — the tool result becomes UI
+
+The revision also formalized an extensions framework, and **MCP Apps**
+— tools that render as interactive UI — graduated into it. In the SDK
+it's a few lines: register an HTML resource under a `ui://` URI and bind
+a tool to it.
+
+```python
+apps = Apps()
+apps.add_html_resource("ui://flight-desk/boarding-pass", BOARDING_PASS_HTML)
+
+@apps.tool(resource_uri="ui://flight-desk/boarding-pass")
+def boarding_pass(reference: str, passenger: str) -> BoardingPass: ...
+
+server = MCPServer("flight-desk", extensions=[apps])
+```
+
+The tool's definition now carries `_meta.ui.resourceUri`, the resource is
+served as `text/html;profile=mcp-app`, and a host that supports the
+extension (Claude, for one) renders the tool's structured result inside
+that template in a sandboxed iframe. My demo client plays host: it calls
+the tool, reads the `ui://` resource, injects the result the way the
+postMessage bridge would, and writes a `boarding-pass.html` you can open —
+issued, of course, by whichever instance happened to be alive.
+
+Note what the UI is *not*: it isn't a session. The template is a
+cacheable resource; the data is a tool result; a different instance can
+serve each. Even the interactive layer obeys the stateless rules.
 
 ## So: how does it know the history?
 
-It doesn't — and it never really did. After building this, here's the
-summary I'd offer anyone asking that question:
+It doesn't — and it never really did. After watching seven instances die
+mid-run without breaking anything, here's the summary I'd offer:
 
 - **Conversation history** was always the client's job. Unchanged.
-- **Negotiated connection state** (versions, capabilities) is now
-  restated inside every request instead of remembered by one process.
-- **Mid-call interaction state** rides in a signed `requestState` blob
-  that the *client* carries between round trips.
+- **Negotiated connection state** is now restated inside every request
+  (`_meta`, mirrored into routable headers) instead of remembered by one
+  process.
+- **Mid-call interaction state** rides in a sealed `requestState` blob
+  that the client carries between round trips — signed, expiring,
+  principal-bound, and readable by any instance holding the shared key.
 - **Genuinely durable state** lives behind explicit handles in a shared
-  datastore, exactly like any other web service.
+  datastore, like any other web service.
 
 Every kind of memory either moved into the request or into a database.
-What remains on the server between requests is: nothing.
+What remains in a server process between requests is: nothing. And a
+protocol that needs nothing between requests runs anywhere HTTP runs —
+my toy platform is a stand-in for Lambda, Cloud Run, or Cloudflare
+Workers, but nothing in the server code would change on the real thing.
 
-And that nothing is the payoff. A protocol that requires nothing between
-requests runs anywhere HTTP runs — behind a round-robin balancer, on
-scale-to-zero containers, on Cloudflare Workers, as a Lambda behind an
-API gateway. My entire "cluster" was three Python processes and a
-60-line proxy, and it exercised every new mechanism in the spec: no
-handshake, cacheable catalogs, cross-instance MRTR with tamper
-rejection, handle-based jobs, and enforced header routing.
-
-The 2026-07-28 revision is a breaking change, and migrating real servers
-off sessions will take work — the official TypeScript, Python, Go, and
-C# SDKs all support the new revision, and backward-compatibility
-detection is specified for the transition. But the direction is hard to
-argue with: MCP servers have stopped being a special kind of software.
-They're just web services now.
+The migration is real work: this is a breaking change, `mode="legacy"`
+exists in the SDK precisely because both eras will coexist for a while,
+and backward-compatibility detection is specified. But the direction is
+hard to argue with. MCP servers have stopped being a special kind of
+software that needs coddling. They're just web services now — and after
+this revision, they're rather good ones.
 
 ---
 
-*The full demo — server, balancer, narrated client — is dependency-free
-Python; clone it and run `./run_demo.sh`. For the primary sources, see
-the [official spec](https://modelcontextprotocol.io/specification/2026-07-28)
-and the [release post](https://blog.modelcontextprotocol.io/posts/2026-07-28/).*
+*The demo — one server on the official `mcp` 2.0.0 SDK, a ~180-line
+local FaaS, and the narrated client — is a single folder; clone it and
+run `./run_demo.sh`. Primary sources: the
+[official 2026-07-28 spec](https://modelcontextprotocol.io/specification/2026-07-28),
+the [release post](https://blog.modelcontextprotocol.io/posts/2026-07-28/),
+and the [MRTR pattern](https://modelcontextprotocol.io/specification/2026-07-28/basic/patterns/mrtr).*

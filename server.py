@@ -1,341 +1,227 @@
 #!/usr/bin/env python3
-"""A stateless MCP server (spec revision 2026-07-28), stdlib only.
+"""One MCP server, built on the official Python SDK (mcp 2.0.0).
 
-This file is the whole server. There is no framework, no SDK, no session
-table — that absence is the point. Under the 2026-07-28 revision an MCP
-server is a plain HTTP service: one POST endpoint, every request
-self-contained. Run several copies of this file behind any load balancer
-and the protocol just works.
+The same binary speaks BOTH protocol eras:
 
-Concepts demonstrated, and where:
+  - a legacy client performs the old `initialize` handshake and gets a
+    session pinned to this process's memory (the SDK's handshake path);
+  - a modern (2026-07-28) client sends self-contained requests that any
+    instance can answer (the SDK's stateless path).
 
-  1. No handshake / no sessions ...... do_POST (there is no initialize case)
-  2. Header mirroring + validation ... _validate_headers (Mcp-Method, Mcp-Name)
-  3. Cacheable list results .......... tools/list (ttlMs / cacheScope)
-  4. Multi Round-Trip Requests ....... book_flight (InputRequiredResult,
-                                       HMAC-protected requestState)
-  5. Explicit handles for state ...... start_report / get_report (SQLite as a
-                                       stand-in for any shared datastore)
-  6. The anti-pattern ................ start_report_naive / get_report_naive
-                                       (in-process memory: breaks behind a LB)
+That duality is what the demo exploits: run this under a serverless
+platform that kills idle instances, and the legacy flow dies with its
+process while the modern flow doesn't notice.
 
-Usage:  INSTANCE=blue PORT=9001 python3 server.py
+What lives where:
+
+  book_flight ......... MRTR via the SDK's Resolve/Elicit dependency
+                        injection: the tool body reads like straight-line
+                        code, but round 1 returns `input_required` +
+                        sealed requestState and round 2 may run in a
+                        DIFFERENT process. The shared REQUEST_STATE_KEY
+                        is what lets any instance unseal any state.
+  boarding_pass ....... MCP Apps: a tool bound to the `ui://` HTML card
+                        below; hosts render it in an iframe.
+  start/get_report .... durable state done right: handle + shared SQLite
+                        (stand-in for Postgres/Redis).
+  *_naive ............. the anti-pattern: state in process memory.
+
+Run:  INSTANCE=i1 PORT=9101 .venv/bin/python server.py
 """
 
-import base64
-import hashlib
-import hmac
-import json
 import os
 import sqlite3
 import time
 import uuid
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from typing import Annotated, Literal
 
-PROTOCOL_VERSION = "2026-07-28"
+import anyio
+import uvicorn
+from pydantic import BaseModel
+
+from mcp.server.apps import Apps
+from mcp.server.mcpserver import Context, MCPServer
+from mcp.server.mcpserver.resolve import Elicit, Resolve
+from mcp.server.request_state import RequestStateSecurity
+
 INSTANCE = os.environ.get("INSTANCE", "solo")
-PORT = int(os.environ.get("PORT", "9001"))
+PORT = int(os.environ.get("PORT", "9101"))
 DB_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "jobs.db")
+STARTED_AT = time.time()
 
-# Demo-only signing key. requestState round-trips through the client, so the
-# spec requires integrity protection when its content matters (SEP-2322 §4).
-# In production this comes from a secret store and is shared by all instances.
-STATE_KEY = b"demo-signing-key-do-not-ship"
+# Every instance must hold the SAME key: round 1 of an MRTR exchange is
+# sealed by whichever instance answers it, and round 2 may be unsealed by
+# a different instance — possibly born after the first one was killed.
+# (In production: a secret store. RequestStateSecurity.ephemeral() is the
+# single-instance shortcut that would break exactly this demo.)
+REQUEST_STATE_KEY = "0d2f9c4b1a6e8d3c5b7a9f1e0c2d4b6a8e0f2a4c6e8b0d2f4a6c8e0b2d4f6a8c"
 
-# The anti-pattern: per-process memory. Each instance has its OWN copy of
-# this dict, so a handle stored here is invisible to the other instances.
-NAIVE_JOBS = {}
-
-# Instance-local request counter — exists to show that per-instance memory
-# is meaningless behind a load balancer (each instance counts only its own).
-SERVED = 0
+NAIVE_JOBS: dict[str, str] = {}  # the anti-pattern: per-process memory
 
 
-# --------------------------------------------------------------------------
-# requestState: the server's context for a paused MRTR call, packed into an
-# opaque blob the CLIENT carries. Any instance can verify and unpack it —
-# that is how a multi-step interaction survives round-robin routing.
-# --------------------------------------------------------------------------
-
-def pack_state(payload: dict) -> str:
-    payload = dict(payload, exp=time.time() + 300)  # short TTL, per spec
-    body = base64.urlsafe_b64encode(json.dumps(payload).encode()).decode()
-    sig = hmac.new(STATE_KEY, body.encode(), hashlib.sha256).hexdigest()
-    return f"{body}.{sig}"
-
-
-def unpack_state(blob: str) -> dict | None:
-    try:
-        body, sig = blob.rsplit(".", 1)
-        want = hmac.new(STATE_KEY, body.encode(), hashlib.sha256).hexdigest()
-        if not hmac.compare_digest(sig, want):
-            return None  # tampered — reject, per spec MUST
-        payload = json.loads(base64.urlsafe_b64decode(body))
-        if time.time() > payload.get("exp", 0):
-            return None  # expired
-        return payload
-    except Exception:
-        return None
-
-
-# --------------------------------------------------------------------------
-# Shared store: SQLite here, but read it as "Postgres / Redis / DynamoDB".
-# State that must outlive one request lives in a real datastore, keyed by a
-# handle the client carries — never in the memory of one server process.
-# --------------------------------------------------------------------------
-
-def db():
+def db() -> sqlite3.Connection:
     conn = sqlite3.connect(DB_PATH, timeout=5)
     conn.execute(
-        "CREATE TABLE IF NOT EXISTS jobs ("
-        " handle TEXT PRIMARY KEY, topic TEXT, created_by TEXT,"
-        " ready_at REAL)"
+        "CREATE TABLE IF NOT EXISTS jobs (handle TEXT PRIMARY KEY,"
+        " topic TEXT, created_by TEXT, ready_at REAL)"
     )
     return conn
 
 
-# --------------------------------------------------------------------------
-# Tool implementations. Each returns a JSON-RPC "result" object.
-# --------------------------------------------------------------------------
+# --- MCP Apps: an HTML card the host renders in an iframe ----------------
 
-def tool_whoami(args, params):
-    return text_result(
-        f"instance={INSTANCE} (this process has served {SERVED} requests)"
+apps = Apps()
+
+BOARDING_PASS_HTML = """<!doctype html>
+<meta charset="utf-8">
+<style>
+  body { margin: 0; font: 14px/1.45 system-ui, sans-serif; background: #f4f1ea; }
+  .pass { max-width: 22rem; margin: 1rem auto; background: #fff; border-radius: 10px;
+          overflow: hidden; box-shadow: 0 1px 8px rgb(0 0 0 / .12); }
+  .head { background: #14213d; color: #fff; padding: .7rem 1rem; display: flex;
+          justify-content: space-between; align-items: baseline; }
+  .head small { opacity: .7; }
+  .route { display: flex; justify-content: space-between; align-items: center;
+           padding: 1rem; font-size: 1.7rem; font-weight: 700; letter-spacing: .04em; }
+  .route span { font-size: 1rem; color: #b8860b; }
+  .grid { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: .5rem;
+          padding: 0 1rem 1rem; }
+  .grid b { display: block; font-size: .68rem; text-transform: uppercase;
+            color: #888; letter-spacing: .06em; }
+  .foot { border-top: 2px dashed #ddd; padding: .6rem 1rem; font-size: .75rem; color: #777; }
+</style>
+<div class="pass" id="pass"></div>
+<script>
+  // A real MCP Apps host feeds this frame the tool result over the
+  // postMessage bridge; the demo client injects the same call inline.
+  function render(d) {
+    document.getElementById("pass").innerHTML = `
+      <div class="head"><strong>FLIGHT DESK</strong><small>boarding pass</small></div>
+      <div class="route">${d.origin} <span>&#9992;</span> ${d.destination}</div>
+      <div class="grid">
+        <div><b>Passenger</b>${d.passenger}</div>
+        <div><b>Seat</b>${d.seat}</div>
+        <div><b>Gate</b>${d.gate}</div>
+      </div>
+      <div class="foot">issued by instance ${d.issued_by} &middot; ${d.reference}</div>`;
+  }
+</script>
+"""
+
+apps.add_html_resource(
+    "ui://flight-desk/boarding-pass",
+    BOARDING_PASS_HTML,
+    name="boarding-pass",
+    description="Rendered boarding pass card",
+)
+
+
+class BoardingPass(BaseModel):
+    origin: str
+    destination: str
+    passenger: str
+    seat: str
+    gate: str
+    reference: str
+    issued_by: str
+
+
+@apps.tool(resource_uri="ui://flight-desk/boarding-pass")
+def boarding_pass(reference: str, passenger: str) -> BoardingPass:
+    """Issue the boarding pass for a booking reference (renders as a card)."""
+    return BoardingPass(
+        origin="AMS", destination="TYO", passenger=passenger,
+        seat="23A", gate="D07", reference=reference, issued_by=INSTANCE,
     )
 
 
-def tool_book_flight(args, params):
-    """MRTR: a tool that needs a mid-call answer from the user.
+# --- The server ----------------------------------------------------------
 
-    Old spec: the server sent elicitation/create back down an open SSE
-    stream — which pinned the whole exchange to one server process.
-    New spec: we RETURN 'input_required' and the call ends. The client
-    gathers the answer and retries with inputResponses + our requestState.
-    The retry may land on any instance; requestState carries the context.
-    """
-    responses = params.get("inputResponses") or {}
+server = MCPServer(
+    "flight-desk",
+    request_state_security=RequestStateSecurity(keys=[REQUEST_STATE_KEY], ttl=600),
+    extensions=[apps],
+)
 
-    if "seat_choice" not in responses:
-        # Round trip 1: we can't finish — hand the question back.
-        return {
-            "resultType": "input_required",
-            "inputRequests": {
-                "seat_choice": {
-                    "method": "elicitation/create",
-                    "params": {
-                        "mode": "form",
-                        "message": f"Booking {args['origin']}->{args['destination']}: window or aisle?",
-                        "requestedSchema": {
-                            "type": "object",
-                            "properties": {"seat": {"type": "string", "enum": ["window", "aisle"]}},
-                            "required": ["seat"],
-                        },
-                    },
-                }
-            },
-            "requestState": pack_state(
-                {"origin": args["origin"], "destination": args["destination"],
-                 "fare": "437.00 EUR", "asked_by": INSTANCE}
-            ),
-        }
 
-    # Round trip 2: possibly a different instance. Everything we knew when
-    # we paused comes back to us inside the (verified) requestState blob.
-    state = unpack_state(params.get("requestState") or "")
-    if state is None:
-        return rpc_error_result("requestState failed integrity check — rejected")
-    seat = responses["seat_choice"].get("content", {}).get("seat", "?")
-    return text_result(
-        f"Booked {state['origin']}->{state['destination']} ({seat} seat, "
-        f"fare {state['fare']}). Quote taken by instance '{state['asked_by']}', "
-        f"booking completed by instance '{INSTANCE}'."
+@server.tool()
+async def whoami(hold_ms: int = 0) -> str:
+    """Report which server instance answered; hold_ms simulates work."""
+    if hold_ms:
+        await anyio.sleep(hold_ms / 1000)
+    return f"instance={INSTANCE} (alive {time.time() - STARTED_AT:.1f}s)"
+
+
+# MRTR, the SDK way: the `seat` parameter is filled by asking the user.
+# On 2026-07-28 the framework turns the Elicit into an InputRequiredResult
+# with sealed requestState and finishes the tool on the retry; on a legacy
+# connection the very same code asks over the session's back-channel.
+class SeatChoice(BaseModel):
+    seat: Literal["window", "aisle"]
+
+
+def choose_seat(origin: str, destination: str) -> Elicit[SeatChoice]:
+    return Elicit(f"Booking {origin}->{destination}: window or aisle?", SeatChoice)
+
+
+@server.tool()
+def book_flight(
+    origin: str,
+    destination: str,
+    seat: Annotated[SeatChoice, Resolve(choose_seat)],
+) -> str:
+    """Book a flight; asks the user for a seat preference mid-call."""
+    return (
+        f"Booked {origin}->{destination}, {seat.seat} seat, fare 437.00 EUR. "
+        f"Finalized by instance '{INSTANCE}'. Reference: FD-{uuid.uuid4().hex[:6].upper()}"
     )
 
 
-def tool_start_report(args, params):
-    """Long-running work, done right: mint a handle, persist to shared store."""
+@server.tool()
+def start_report(topic: str) -> str:
+    """Start a slow report job; returns a handle to poll with get_report."""
     handle = f"job_{uuid.uuid4().hex[:8]}"
     with db() as conn:
-        conn.execute(
-            "INSERT INTO jobs VALUES (?,?,?,?)",
-            (handle, args["topic"], INSTANCE, time.time() + 2.0),
-        )
-    return text_result(
-        f"Report on '{args['topic']}' started by instance '{INSTANCE}'. "
-        f"Poll with get_report. handle={handle}", meta={"handle": handle},
-    )
+        conn.execute("INSERT INTO jobs VALUES (?,?,?,?)",
+                     (handle, topic, INSTANCE, time.time() + 2.0))
+    return f"started by instance '{INSTANCE}', handle={handle}"
 
 
-def tool_get_report(args, params):
+@server.tool()
+def get_report(handle: str) -> str:
+    """Fetch a report by handle."""
     with db() as conn:
-        row = conn.execute(
-            "SELECT topic, created_by, ready_at FROM jobs WHERE handle=?",
-            (args["handle"],),
-        ).fetchone()
+        row = conn.execute("SELECT topic, created_by, ready_at FROM jobs"
+                           " WHERE handle=?", (handle,)).fetchone()
     if row is None:
-        return rpc_error_result(f"unknown handle {args['handle']}")
+        return f"unknown handle {handle}"
     topic, created_by, ready_at = row
     if time.time() < ready_at:
-        return text_result(f"Report '{topic}' still running — ask again shortly.")
-    return text_result(
-        f"Report on '{topic}' ready: \"All 3 instances agree: statelessness "
-        f"is fine.\" (started on '{created_by}', fetched from '{INSTANCE}')"
-    )
+        return f"report '{topic}' still running"
+    return (f"report '{topic}' ready (started on '{created_by}', "
+            f"fetched from '{INSTANCE}')")
 
 
-def tool_start_report_naive(args, params):
-    """The anti-pattern: state in process memory. Works with exactly one
-    server instance; silently breaks the moment a load balancer exists."""
+@server.tool()
+def start_report_naive(topic: str) -> str:
+    """ANTI-PATTERN: stores the job in this process's memory."""
     handle = f"naive_{uuid.uuid4().hex[:8]}"
-    NAIVE_JOBS[handle] = args["topic"]
-    return text_result(
-        f"(naive) stored job in the process memory of instance "
-        f"'{INSTANCE}'. handle={handle}", meta={"handle": handle},
-    )
+    NAIVE_JOBS[handle] = topic
+    return f"stored in the memory of instance '{INSTANCE}', handle={handle}"
 
 
-def tool_get_report_naive(args, params):
-    topic = NAIVE_JOBS.get(args["handle"])
-    if topic is None:
-        return rpc_error_result(
-            f"unknown handle {args['handle']} — instance '{INSTANCE}' has "
-            f"never heard of it (it lives in another process's memory)"
-        )
-    return text_result(f"(naive) report on '{topic}' ready — you got lucky "
-                       f"and hit instance '{INSTANCE}' again.")
+@server.tool()
+def get_report_naive(handle: str) -> str:
+    """ANTI-PATTERN: fetches a job from this process's memory."""
+    if handle not in NAIVE_JOBS:
+        return (f"unknown handle {handle} — instance '{INSTANCE}' has never "
+                f"heard of it (it lived in a process that no longer exists)")
+    return f"report '{NAIVE_JOBS[handle]}' ready — same instance, lucky you"
 
 
-TOOLS = {
-    "whoami": (tool_whoami, "Report which server instance answered.", {
-        "type": "object", "properties": {}}),
-    "book_flight": (tool_book_flight, "Book a flight; asks a follow-up question mid-call (MRTR).", {
-        "type": "object",
-        "properties": {"origin": {"type": "string"}, "destination": {"type": "string"}},
-        "required": ["origin", "destination"]}),
-    "start_report": (tool_start_report, "Start a report job (handle + shared store).", {
-        "type": "object", "properties": {"topic": {"type": "string"}}, "required": ["topic"]}),
-    "get_report": (tool_get_report, "Fetch a report by handle.", {
-        "type": "object", "properties": {"handle": {"type": "string"}}, "required": ["handle"]}),
-    "start_report_naive": (tool_start_report_naive, "ANTI-PATTERN: job in process memory.", {
-        "type": "object", "properties": {"topic": {"type": "string"}}, "required": ["topic"]}),
-    "get_report_naive": (tool_get_report_naive, "ANTI-PATTERN: fetch from process memory.", {
-        "type": "object", "properties": {"handle": {"type": "string"}}, "required": ["handle"]}),
-}
-
-
-# --------------------------------------------------------------------------
-# JSON-RPC plumbing
-# --------------------------------------------------------------------------
-
-def text_result(text, meta=None):
-    result = {"content": [{"type": "text", "text": text}], "isError": False}
-    if meta:
-        result["_meta"] = meta
-    return result
-
-
-def rpc_error_result(text):
-    return {"content": [{"type": "text", "text": text}], "isError": True}
-
-
-class Handler(BaseHTTPRequestHandler):
-    server_version = f"stateless-mcp/{INSTANCE}"
-
-    def log_message(self, fmt, *a):  # quieter logs: one line per request
-        print(f"[{INSTANCE}] {fmt % a}")
-
-    def _reply(self, status, obj):
-        body = json.dumps(obj, indent=2).encode()
-        self.send_response(status)
-        self.send_header("Content-Type", "application/json")
-        self.send_header("Content-Length", str(len(body)))
-        self.send_header("X-Served-By", INSTANCE)
-        self.end_headers()
-        self.wfile.write(body)
-
-    def _rpc_error(self, status, rpc_id, code, message):
-        self._reply(status, {"jsonrpc": "2.0", "id": rpc_id,
-                             "error": {"code": code, "message": message}})
-
-    # Old-spec clients open GET streams and DELETE sessions. This revision:
-    # 405, there is nothing here but POST.
-    def do_GET(self):
-        self.send_error(405, "Method Not Allowed (2026-07-28: POST only)")
-
-    do_DELETE = do_GET
-
-    def _validate_headers(self, req):
-        """Spec: headers MIRROR the body; the body is the source of truth.
-
-        A gateway routes and rate-limits on Mcp-Method / Mcp-Name without
-        parsing JSON — so the server MUST reject any mismatch (-32020
-        HeaderMismatch), or the gateway and the server would act on
-        different requests.
-        """
-        if self.headers.get("MCP-Protocol-Version") != PROTOCOL_VERSION:
-            return (f"unsupported or missing MCP-Protocol-Version "
-                    f"(supported: {PROTOCOL_VERSION})")
-        if self.headers.get("Mcp-Method") != req.get("method"):
-            return (f"Mcp-Method header {self.headers.get('Mcp-Method')!r} "
-                    f"does not match body method {req.get('method')!r}")
-        if req.get("method") == "tools/call":
-            body_name = req.get("params", {}).get("name")
-            if self.headers.get("Mcp-Name") != body_name:
-                return (f"Mcp-Name header {self.headers.get('Mcp-Name')!r} "
-                        f"does not match body name {body_name!r}")
-        return None
-
-    def do_POST(self):
-        global SERVED
-        SERVED += 1
-        length = int(self.headers.get("Content-Length", 0))
-        try:
-            req = json.loads(self.rfile.read(length))
-        except json.JSONDecodeError:
-            return self._rpc_error(400, None, -32700, "Parse error")
-
-        rpc_id = req.get("id")
-
-        # NOTE what is missing here: no 'initialize' case, no session
-        # lookup, no handshake ordering. The first request a client ever
-        # sends can be tools/call, and any instance can answer it.
-        problem = self._validate_headers(req)
-        if problem:
-            return self._rpc_error(400, rpc_id, -32020,
-                                   f"HeaderMismatch: {problem}")
-
-        method = req.get("method")
-        params = req.get("params", {})
-
-        if method == "tools/list":
-            tools = [
-                {"name": name, "description": desc, "inputSchema": schema}
-                for name, (_, desc, schema) in TOOLS.items()
-            ]
-            # Cacheable lists: the client may reuse this catalog for ttlMs
-            # without re-asking — across reconnects, because there is no
-            # session for the cache to be scoped to.
-            return self._reply(200, {"jsonrpc": "2.0", "id": rpc_id, "result": {
-                "tools": tools,
-                "_meta": {"io.modelcontextprotocol/cache":
-                          {"ttlMs": 300_000, "cacheScope": "public"}},
-            }})
-
-        if method == "tools/call":
-            name = params.get("name")
-            if name not in TOOLS:
-                return self._rpc_error(404, rpc_id, -32601,
-                                       f"Unknown tool: {name}")
-            fn = TOOLS[name][0]
-            result = fn(params.get("arguments", {}), params)
-            return self._reply(200, {"jsonrpc": "2.0", "id": rpc_id,
-                                     "result": result})
-
-        return self._rpc_error(404, rpc_id, -32601,
-                               f"Method not found: {method}")
-
+# json_response=True keeps every reply a plain JSON object (no SSE), which
+# is all this demo needs and keeps the FaaS proxy trivially bufferable.
+app = server.streamable_http_app(json_response=True)
 
 if __name__ == "__main__":
-    print(f"[{INSTANCE}] stateless MCP server on :{PORT} "
-          f"(protocol {PROTOCOL_VERSION})")
-    ThreadingHTTPServer(("127.0.0.1", PORT), Handler).serve_forever()
+    uvicorn.run(app, host="127.0.0.1", port=PORT, log_level="warning")

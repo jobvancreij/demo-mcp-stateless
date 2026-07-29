@@ -1,0 +1,6 @@
+[project]
+name = "mcp-serverless-demo"
+version = "1.0.0"
+description = "Old vs new MCP on a local serverless platform, using the official SDK"
+requires-python = ">=3.11"
+dependencies = ["mcp==2.0.0", "uvicorn>=0.30"]

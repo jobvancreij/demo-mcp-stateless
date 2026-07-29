@@ -1,2 +1,5 @@
 jobs.db
 __pycache__/
+.venv/
+boarding-pass.html
+.idea/

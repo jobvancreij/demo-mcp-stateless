@@ -1,24 +1,15 @@
 #!/usr/bin/env bash
-# Start 3 stateless MCP server instances + a round-robin balancer, run the
-# narrated client, then clean up ONLY the exact PIDs we started.
+# Start the local serverless platform, run the narrated old-vs-new client,
+# then clean up ONLY the exact gateway PID we started (the gateway kills
+# its own instance children on SIGTERM).
 set -euo pipefail
 cd "$(dirname "$0")"
 
-rm -f jobs.db
-PIDS=()
-cleanup() {
-  for pid in "${PIDS[@]}"; do
-    kill "$pid" 2>/dev/null || true
-  done
-}
-trap cleanup EXIT
+[ -d .venv ] || { uv venv -q && uv pip install -q "mcp==2.0.0" "uvicorn>=0.30"; }
 
-for spec in blue:9001 green:9002 red:9003; do
-  INSTANCE="${spec%%:*}" PORT="${spec##*:}" python3 server.py &
-  PIDS+=($!)
-done
-python3 balancer.py &
-PIDS+=($!)
+.venv/bin/python faas.py &
+FAAS_PID=$!
+trap 'kill "$FAAS_PID" 2>/dev/null || true' EXIT
 
-sleep 0.7   # let everything bind
-python3 client.py
+sleep 0.8
+.venv/bin/python client.py

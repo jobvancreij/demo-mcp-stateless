@@ -1,45 +1,55 @@
-# Stateless MCP demo (spec 2026-07-28)
+# Old MCP vs new MCP, on a real (local) serverless platform
 
-A runnable, narrated explanation of what the 2026-07-28 MCP revision means
-by "stateless" — three identical server instances behind a dumb round-robin
-load balancer, and a client that walks through the new protocol shape in
-five acts. Python stdlib only; no SDK, no framework, no dependencies.
+A runnable proof of what the 2026-07-28 MCP revision means by
+"stateless", built on the **official `mcp` Python SDK (2.0.0)**. A tiny
+but honest serverless platform cold-starts real server processes on
+demand, scales out under load, and kills anything idle for 4 seconds —
+then a narrated client runs the **old protocol** and the **new protocol**
+against that same platform. The old one dies (`Session not found`); the
+new one never notices, including a mid-call user question whose asking
+instance is dead before the answer arrives.
 
 ```bash
-./run_demo.sh
+./run_demo.sh        # needs uv; creates .venv on first run
 ```
 
 ## What's in the box
 
 | File          | Role |
 | ------------- | ---- |
-| `server.py`   | A complete stateless MCP server: single POST endpoint, header validation, cacheable `tools/list`, an MRTR tool, handle-based jobs — plus the in-memory anti-pattern for contrast. |
-| `balancer.py` | Round-robin proxy that routes and logs using only the `Mcp-Method` / `Mcp-Name` headers — never parses a body. |
-| `client.py`   | The narrated walkthrough (five acts, see below). |
-| `run_demo.sh` | Starts 3 instances (blue/green/red) + balancer, runs the client, kills exactly the PIDs it started. |
+| `server.py`   | One MCP server on the official SDK. Serves BOTH eras: legacy handshake sessions and stateless 2026-07-28 requests. MRTR via `Resolve`/`Elicit` dependency injection, shared `RequestStateSecurity` key, an MCP Apps `ui://` boarding-pass card, SQLite-backed job handles, and the in-memory anti-pattern for contrast. |
+| `faas.py`     | The local serverless platform: zero warm instances, measured cold starts (real `uvicorn` processes), scale-out to 3, idle-reap to zero. Routes and logs by `Mcp-Method`/`Mcp-Name` headers only — never parses a body. `GET /faas/status` exposes the event log. |
+| `client.py`   | The narrated walkthrough (five acts, official SDK `Client` in both `mode="legacy"` and `mode="2026-07-28"`). |
+| `run_demo.sh` | Starts the platform, runs the client, kills exactly the PID it started. |
 | `article.md`  | Companion Medium article draft. |
 
 ## The five acts
 
-1. **No handshake** — the client's first-ever request is `tools/list`; the
-   result carries `ttlMs`/`cacheScope` so catalogs cache across reconnects.
-2. **Any instance answers** — six identical calls land on three different
-   processes; nothing breaks because nothing is session-pinned.
-3. **MRTR** — `book_flight` pauses with `resultType: "input_required"` and
-   an HMAC-signed `requestState`; the retry (different instance!) completes
-   the booking. A tampered `requestState` is rejected.
-4. **Handles + shared store** — the in-memory job store fails across
-   instances (the anti-pattern), then the same flow succeeds with a handle
-   backed by SQLite (stand-in for Postgres/Redis/DynamoDB).
-5. **Validated headers** — a request whose `Mcp-Name` header contradicts
-   the body is rejected with `-32020 HeaderMismatch`, which is what makes
-   header-based routing by dumb intermediaries safe.
+1. **Old pattern** — `mode="legacy"`: handshake, session, tool call works;
+   4s of idleness later the platform reaps the instance and the next call
+   is `MCPError: Session not found`. That error is the whole reason remote
+   MCP needed sticky, always-on servers.
+2. **New pattern** — `mode="2026-07-28"`: first packet is a real request;
+   three concurrent calls scale the fleet to 3; idleness scales it to 0;
+   the same client object keeps working via fresh cold starts.
+3. **MRTR across instance death** — `book_flight` pauses with
+   `input_required` + AES-GCM-sealed `requestState`; the user "thinks" for
+   6s; the asking instance is reaped; the retry cold-starts a new process
+   that unseals the state and completes the booking. Works only because
+   all instances share the `RequestStateSecurity` key.
+4. **Durable state** — the process-memory job handle dies with its
+   instance; the SQLite-backed handle survives (`started on 'i7', fetched
+   from 'i8'`).
+5. **MCP Apps** — `boarding_pass` is bound to `ui://flight-desk/boarding-pass`
+   (`text/html;profile=mcp-app`) via the SDK's `Apps` extension; the demo
+   writes `boarding-pass.html` with the tool's structured result injected
+   the way a host's postMessage bridge would.
 
 ## Fidelity notes
 
-The wire format follows the published 2026-07-28 spec (headers, `_meta`
-fields, `InputRequiredResult`, error codes). It is a teaching
-implementation, not a conformant one: `Origin` validation, OAuth, SSE
-streaming responses, and `subscriptions/listen` are out of scope. For real
-servers use an official SDK — TypeScript, Python, Go and C# all support
-2026-07-28.
+Server and client are the unmodified official SDK, so the wire format is
+the SDK's real 2026-07-28 implementation (and its real legacy
+implementation in Act 1). The platform is the toy part: a ~180-line
+process manager standing in for Lambda/Cloud Run/Workers. Out of scope:
+OAuth, `Origin` validation hardening, SSE streaming responses,
+`subscriptions/listen`.

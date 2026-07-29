@@ -1,0 +1,190 @@
+#!/usr/bin/env python3
+"""A tiny but honest serverless platform, running locally.
+
+This is the "proof" half of the demo. It does what Lambda, Cloud Run and
+Cloudflare Workers do, minus everything irrelevant to the argument:
+
+  - ZERO instances until traffic arrives; a request with no warm instance
+    COLD-STARTS one (a real `uvicorn server.py` process) and the latency
+    is measured and logged;
+  - concurrent requests SCALE OUT the fleet (capped at MAX_FLEET);
+  - an instance idle for IDLE_TTL seconds is KILLED — scale to zero;
+  - requests are routed to whatever instance happens to be free. There is
+    no stickiness: two requests from the same client may hit two
+    different processes, or the same port recycled into a new process.
+
+It routes and logs using only the Mcp-Method / Mcp-Name headers the new
+spec mirrors out of the body — it never parses a JSON body.
+
+Endpoints:  POST /mcp  (proxied to an instance)
+            GET  /faas/status  (fleet + event log, for the demo narration)
+
+Usage: .venv/bin/python faas.py   (listens on :9000)
+"""
+
+import http.client
+import json
+import os
+import signal
+import socket
+import subprocess
+import sys
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+PYTHON = os.path.join(HERE, ".venv", "bin", "python")
+IDLE_TTL = 4.0     # seconds of idleness before an instance is killed
+MAX_FLEET = 3
+BASE_PORT = 9101
+
+_lock = threading.Lock()
+_fleet: dict[str, dict] = {}    # name -> {port, proc, busy, last_used, born}
+_counter = 0
+_events: list[dict] = []
+
+
+def log_event(kind: str, detail: str) -> None:
+    stamp = time.strftime("%H:%M:%S")
+    with _lock:
+        _events.append({"t": stamp, "kind": kind, "detail": detail})
+    print(f"[faas {stamp}] {kind:<10} {detail}", flush=True)
+
+
+def cold_start() -> str:
+    """Spawn a fresh instance process and wait until it accepts connections."""
+    global _counter
+    with _lock:
+        _counter += 1
+        name, port = f"i{_counter}", BASE_PORT + _counter
+    t0 = time.monotonic()
+    proc = subprocess.Popen(
+        [PYTHON, os.path.join(HERE, "server.py")],
+        env={**os.environ, "INSTANCE": name, "PORT": str(port)},
+    )
+    deadline = time.monotonic() + 20
+    while time.monotonic() < deadline:
+        try:
+            socket.create_connection(("127.0.0.1", port), timeout=0.2).close()
+            break
+        except OSError:
+            if proc.poll() is not None:
+                raise RuntimeError(f"instance {name} died during cold start")
+            time.sleep(0.02)
+    ms = (time.monotonic() - t0) * 1000
+    with _lock:
+        _fleet[name] = {"port": port, "proc": proc, "busy": True,
+                        "last_used": time.time(), "born": time.time()}
+    log_event("COLD-START", f"{name} (pid {proc.pid}) ready in {ms:.0f}ms")
+    return name
+
+
+def acquire_instance() -> str:
+    """A free warm instance if one exists, else a cold start (the essence
+    of serverless routing: the caller never knows or cares which)."""
+    while True:
+        with _lock:
+            for name, inst in _fleet.items():
+                if not inst["busy"]:
+                    inst["busy"] = True
+                    return name
+            room = len(_fleet) < MAX_FLEET
+        if room:
+            return cold_start()
+        time.sleep(0.02)  # fleet maxed out and busy: queue
+
+
+def release_instance(name: str) -> None:
+    with _lock:
+        if name in _fleet:
+            _fleet[name]["busy"] = False
+            _fleet[name]["last_used"] = time.time()
+
+
+def reaper() -> None:
+    """Scale to zero: kill anything idle past IDLE_TTL."""
+    while True:
+        time.sleep(0.25)
+        now = time.time()
+        doomed = []
+        with _lock:
+            for name, inst in list(_fleet.items()):
+                if not inst["busy"] and now - inst["last_used"] > IDLE_TTL:
+                    doomed.append((name, inst))
+                    del _fleet[name]
+        for name, inst in doomed:
+            inst["proc"].terminate()   # exact child PID, nothing broader
+            inst["proc"].wait(timeout=5)
+            log_event("REAP", f"{name} idle {IDLE_TTL:.0f}s -> killed "
+                              f"(fleet now {len(_fleet)})")
+
+
+class Gateway(BaseHTTPRequestHandler):
+    def log_message(self, fmt, *a):
+        pass
+
+    def do_GET(self):
+        if self.path == "/faas/status":
+            with _lock:
+                body = json.dumps({
+                    "fleet": sorted(_fleet), "events": _events,
+                }).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        # Legacy clients probe GET /mcp for the old standalone SSE stream;
+        # 405 is the spec-sanctioned "no such thing here".
+        self.send_error(405)
+
+    do_DELETE = do_GET
+
+    def do_POST(self):
+        body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
+        name = acquire_instance()
+        # The routing log below reads ONLY mirrored headers — never the body.
+        log_event("ROUTE", f"{self.headers.get('Mcp-Method', '(legacy)'):<14}"
+                           f" {self.headers.get('Mcp-Name') or '-':<20} -> {name}")
+        try:
+            with _lock:
+                port = _fleet[name]["port"]
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=30)
+            conn.request("POST", self.path, body=body,
+                         headers={k: v for k, v in self.headers.items()
+                                  if k.lower() != "host"})
+            resp = conn.getresponse()
+            payload = resp.read()
+            self.send_response(resp.status)
+            for k, v in resp.getheaders():
+                if k.lower() not in ("date", "server", "transfer-encoding",
+                                     "connection"):
+                    self.send_header(k, v)
+            self.end_headers()
+            self.wfile.write(payload)
+            conn.close()
+        finally:
+            release_instance(name)
+
+
+def shutdown(*_):
+    with _lock:
+        procs = [inst["proc"] for inst in _fleet.values()]
+        _fleet.clear()
+    for proc in procs:
+        proc.terminate()
+    sys.exit(0)
+
+
+if __name__ == "__main__":
+    signal.signal(signal.SIGTERM, shutdown)
+    signal.signal(signal.SIGINT, shutdown)
+    dbfile = os.path.join(HERE, "jobs.db")
+    if os.path.exists(dbfile):
+        os.remove(dbfile)
+    threading.Thread(target=reaper, daemon=True).start()
+    print(f"[faas] serverless gateway on :9000 — 0 instances warm, "
+          f"idle-TTL {IDLE_TTL:.0f}s, max fleet {MAX_FLEET}", flush=True)
+    ThreadingHTTPServer(("127.0.0.1", 9000), Gateway).serve_forever()

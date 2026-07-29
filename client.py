@@ -1,166 +1,216 @@
 #!/usr/bin/env python3
-"""A narrated MCP client: five acts that walk through what "stateless"
-actually means in the 2026-07-28 revision.
+"""The narrated walkthrough: old MCP vs new MCP on a serverless platform.
 
-Talks to the load balancer on :9000, which round-robins over three
-identical server instances (blue :9001, green :9002, red :9003).
+Uses the official `mcp` SDK's high-level Client for both eras:
+  mode="legacy"      -> the pre-2026 initialize handshake + session
+  mode="2026-07-28"  -> the stateless revision
+
+The platform behind :9000 (faas.py) cold-starts instances on demand and
+kills anything idle for 4 seconds. Same infrastructure for both acts —
+only the protocol differs.
 """
 
 import json
 import time
-import urllib.error
 import urllib.request
 
-MCP = "http://127.0.0.1:9000/mcp"
-PROTOCOL_VERSION = "2026-07-28"
-_next_id = 0
+import anyio
+import mcp_types as types
+from mcp.client import Client
+from mcp.shared.exceptions import MCPError
 
-
-def rpc(method, params=None, header_overrides=None):
-    """One self-contained MCP request. Note everything it carries:
-    protocol version + client identity in _meta (body = source of truth),
-    mirrored into headers for routers. No session id. No prior handshake."""
-    global _next_id
-    _next_id += 1
-    params = dict(params or {})
-    params["_meta"] = {
-        "io.modelcontextprotocol/protocolVersion": PROTOCOL_VERSION,
-        "io.modelcontextprotocol/clientInfo": {"name": "narrated-demo-client",
-                                               "version": "1.0.0"},
-        "io.modelcontextprotocol/clientCapabilities": {"elicitation": {}},
-    }
-    body = json.dumps({"jsonrpc": "2.0", "id": _next_id,
-                       "method": method, "params": params}).encode()
-
-    headers = {
-        "Content-Type": "application/json",
-        "Accept": "application/json, text/event-stream",
-        "MCP-Protocol-Version": PROTOCOL_VERSION,
-        "Mcp-Method": method,
-    }
-    if method == "tools/call":
-        headers["Mcp-Name"] = params.get("name", "")
-    headers.update(header_overrides or {})
-
-    req = urllib.request.Request(MCP, data=body, headers=headers)
-    try:
-        with urllib.request.urlopen(req, timeout=10) as resp:
-            return resp.status, json.loads(resp.read())
-    except urllib.error.HTTPError as e:
-        return e.code, json.loads(e.read())
-
-
-def call_tool(name, arguments, extra_params=None, header_overrides=None):
-    params = {"name": name, "arguments": arguments, **(extra_params or {})}
-    return rpc("tools/call", params, header_overrides)
-
-
-def text_of(result):
-    return result.get("content", [{}])[0].get("text", "")
+MCP_URL = "http://127.0.0.1:9000/mcp"
+IDLE_TTL = 4.0
+_seen_events = 0
 
 
 def act(n, title):
     print(f"\n{'=' * 74}\nACT {n} — {title}\n{'=' * 74}")
 
 
-def say(msg):
+def say(msg=""):
     print(f"  {msg}")
 
 
-# ---------------------------------------------------------------- act 1 --
-act(1, "No handshake: the first request ever sent is a real request")
-say("Old spec: connect -> initialize -> wait -> initialized -> then work,")
-say("all pinned to one session on one instance.")
-say("New spec: our very first packet is tools/list. Cold start, no ritual.\n")
-status, resp = rpc("tools/list")
-tools = resp["result"]["tools"]
-cache = resp["result"]["_meta"]["io.modelcontextprotocol/cache"]
-say(f"HTTP {status} -> {len(tools)} tools: {', '.join(t['name'] for t in tools)}")
-say(f"The result is CACHEABLE: ttlMs={cache['ttlMs']} scope={cache['cacheScope']}.")
-say("With no session to scope it to, this catalog stays valid across")
-say("reconnects — clients stop re-fetching lists on every startup.")
+def platform_events(label="platform"):
+    """Print what the serverless platform did since we last looked."""
+    global _seen_events
+    with urllib.request.urlopen("http://127.0.0.1:9000/faas/status") as r:
+        status = json.load(r)
+    for ev in status["events"][_seen_events:]:
+        print(f"      [{label}] {ev['kind']:<10} {ev['detail']}")
+    _seen_events = len(status["events"])
+    return status
 
-# ---------------------------------------------------------------- act 2 --
-act(2, "Any instance can answer: round-robin over 3 identical processes")
-say("Six identical calls. Watch three different processes answer them —")
-say("no stickiness, no coordination, no shared session table.\n")
-for _ in range(6):
-    _, resp = call_tool("whoami", {})
-    say(text_of(resp["result"]))
-say("\nEach instance counts only its own requests: process memory is now")
-say("meaningless as coordination — which is exactly what lets a serverless")
-say("platform scale instances up and down freely.")
 
-# ---------------------------------------------------------------- act 3 --
-act(3, "MRTR: a tool pauses for user input — across different instances")
-say("book_flight needs to ask 'window or aisle?' mid-call. Old spec: the")
-say("server pushed that question down an open stream (state pinned to one")
-say("process). New spec: it RETURNS input_required and the call is over.\n")
-_, resp = call_tool("book_flight", {"origin": "AMS", "destination": "TYO"})
-result = resp["result"]
-assert result["resultType"] == "input_required"
-ask = result["inputRequests"]["seat_choice"]["params"]["message"]
-state = result["requestState"]
-say(f'Round trip 1 -> resultType=input_required')
-say(f'  server asks: "{ask}"')
-say(f"  requestState: {state[:48]}... ({len(state)} chars, opaque to us)")
-say("")
-say('User picks "window". We retry THE SAME tool call — new request id,')
-say("inputResponses attached, requestState echoed back untouched:\n")
-_, resp = call_tool(
-    "book_flight", {"origin": "AMS", "destination": "TYO"},
-    extra_params={
-        "inputResponses": {"seat_choice": {"action": "accept",
-                                           "content": {"seat": "window"}}},
-        "requestState": state,
-    })
-say(f'Round trip 2 -> {text_of(resp["result"])}')
-say("")
-say("The fare quote survived the hop between instances because WE carried")
-say("it, sealed inside requestState. The server trusts it only because the")
-say("blob is HMAC-signed. Watch what happens if we tamper with it:\n")
-_, resp = call_tool(
-    "book_flight", {"origin": "AMS", "destination": "TYO"},
-    extra_params={
-        "inputResponses": {"seat_choice": {"action": "accept",
-                                           "content": {"seat": "window"}}},
-        "requestState": state[:-4] + "beef",
-    })
-say(f'Tampered retry -> {text_of(resp["result"])}')
+async def main():
+    platform_events()  # swallow startup noise
+    print("The platform starts with ZERO warm instances. Everything below —")
+    print("cold starts, scale-out, reaps — is triggered by protocol traffic.")
 
-# ---------------------------------------------------------------- act 4 --
-act(4, "State that must persist: explicit handles + a shared store")
-say("Some state genuinely outlives one request (long jobs, carts, cursors).")
-say("The stateless answer: mint a HANDLE, persist under it in a real store,")
-say("let the client carry the handle. First, the ANTI-PATTERN —\n")
-_, resp = call_tool("start_report_naive", {"topic": "statelessness"})
-naive_handle = resp["result"]["_meta"]["handle"]
-say(text_of(resp["result"]))
-_, resp = call_tool("get_report_naive", {"handle": naive_handle})
-say(f'-> {text_of(resp["result"])}')
-say("")
-say("Same flow, done right (store = SQLite standing in for Postgres/Redis):\n")
-_, resp = call_tool("start_report", {"topic": "statelessness"})
-handle = resp["result"]["_meta"]["handle"]
-say(text_of(resp["result"]))
-time.sleep(2.2)
-_, resp = call_tool("get_report", {"handle": handle})
-say(f'-> {text_of(resp["result"])}')
+    # ------------------------------------------------------------- act 1 --
+    act(1, "The old pattern: a session, pinned to a process that will die")
+    say("mode='legacy' is the official SDK speaking the pre-2026 protocol,")
+    say("byte-identical: initialize -> session id -> initialized -> work.\n")
+    async with Client(MCP_URL, mode="legacy") as legacy:
+        say(f"handshake done, negotiated protocol {legacy.protocol_version},")
+        say("session established. Tool calls work:")
+        r = await legacy.call_tool("whoami", {})
+        say(f"  -> {r.content[0].text}")
+        platform_events()
+        say("")
+        say(f"Now the client simply... does nothing for {IDLE_TTL:.0f}+ seconds.")
+        say("A serverless platform reads idleness as 'scale to zero':")
+        await anyio.sleep(IDLE_TTL + 2)
+        platform_events()
+        say("")
+        say("Our session lived in that process's memory. Next call:")
+        try:
+            await legacy.call_tool("whoami", {})
+            say("  -> unexpectedly worked?!")
+        except MCPError as e:
+            say(f"  -> MCPError: {e}")
+        platform_events()
+    say("")
+    say("That error is not a demo trick — it is why remote MCP servers have")
+    say("needed sticky load balancers and always-on processes until now.")
 
-# ---------------------------------------------------------------- act 5 --
-act(5, "Routable headers are enforced, not decorative")
-say("The balancer routed every request above by reading Mcp-Method/Mcp-Name")
-say("headers only — zero JSON parsing. That only stays safe because servers")
-say("MUST reject header/body mismatches. Let's lie in a header: body says")
-say('whoami, header claims book_flight (imagine sneaking past a rate limit):\n')
-status, resp = call_tool("whoami", {},
-                         header_overrides={"Mcp-Name": "book_flight"})
-say(f'HTTP {status}, error {resp["error"]["code"]}: {resp["error"]["message"]}')
+    # ------------------------------------------------------------- act 2 --
+    act(2, "The new pattern: self-contained requests on the same platform")
+    say("mode='2026-07-28': no handshake — the first packet is a real")
+    say("request, and every request carries its own protocol version and")
+    say("client info in _meta (mirrored into headers for routers).\n")
 
-print(f"\n{'=' * 74}")
-print("Recap: no handshake, no sessions, any instance answers anything;")
-print("pauses travel as input_required + signed requestState; durable state")
-print("lives behind handles in a shared store; routing info rides in")
-print("validated headers. An MCP server is now just a stateless HTTP")
-print("function — which is precisely the shape serverless platforms run.")
-print("=" * 74)
+    async def on_elicit(context, params):
+        say(f'  [user is asked] "{params.message}"')
+        say(f"  ...the user thinks about it for {IDLE_TTL + 1.5:.0f}s (long past")
+        say("  the idle TTL — the instance that asked will not survive this)...")
+        await anyio.sleep(IDLE_TTL + 1.5)
+        platform_events()
+        say('  [user answers] "window"')
+        return types.ElicitResult(action="accept", content={"seat": "window"})
+
+    async with Client(MCP_URL, mode="2026-07-28",
+                      elicitation_callback=on_elicit) as modern:
+        tools = await modern.list_tools()
+        say(f"tools/list -> {len(tools.tools)} tools, no handshake needed.")
+        platform_events()
+
+        say("")
+        say("Three concurrent calls (each pretending to take 1.2s of work).")
+        say("Watch the platform scale OUT — then answer from three processes:")
+        results = []
+
+        async def one_call():
+            r = await modern.call_tool("whoami", {"hold_ms": 1200})
+            results.append(r.content[0].text)
+
+        async with anyio.create_task_group() as tg:
+            for _ in range(3):
+                tg.start_soon(one_call)
+        for line in sorted(results):
+            say(f"  -> {line}")
+        platform_events()
+
+        say("")
+        say(f"Idle {IDLE_TTL:.0f}+ seconds again. Fleet goes back to zero...")
+        await anyio.sleep(IDLE_TTL + 2)
+        platform_events()
+        say("...and the SAME client object keeps working — the next request")
+        say("just cold-starts a fresh instance. No session existed to lose:")
+        r = await modern.call_tool("whoami", {})
+        say(f"  -> {r.content[0].text}")
+        platform_events()
+
+        # --------------------------------------------------------- act 3 --
+        act(3, "MRTR: a mid-call question that outlives the instance asking it")
+        say("book_flight needs a seat preference. In SDK code this is just a")
+        say("dependency: seat: Annotated[SeatChoice, Resolve(choose_seat)] —")
+        say("the framework asks the client, the tool body never knows how.")
+        say("")
+        say("On the wire (2026-07-28) that means: round 1 returns")
+        say("resultType='input_required' plus an AES-GCM-sealed requestState;")
+        say("the HTTP request ENDS. The user answers so slowly that the")
+        say("platform kills the instance that asked. Round 2 cold-starts a")
+        say("brand-new process which unseals the state and finishes:\n")
+        t0 = time.monotonic()
+        r = await modern.call_tool("book_flight",
+                                   {"origin": "AMS", "destination": "TYO"})
+        say(f"  -> {r.content[0].text}")
+        say(f"  (whole exchange: {time.monotonic() - t0:.1f}s, two independent"
+            " HTTP requests)")
+        platform_events()
+        say("")
+        say("This works across instance death ONLY because every instance")
+        say("shares the same request-state key (RequestStateSecurity(keys=[...]))." )
+        say("The SDK's ephemeral() default-per-process key would fail here —")
+        say("the last place session-affinity thinking can hide.")
+
+        # --------------------------------------------------------- act 4 --
+        act(4, "Durable state: process memory vs a handle in a shared store")
+        say("Job state that must outlive a request cannot live in the server")
+        say("process — the platform deletes server processes. The pattern:")
+        say("mint a handle, persist under it, let the client carry it.\n")
+        r = await modern.call_tool("start_report_naive", {"topic": "statelessness"})
+        say(f"ANTI-PATTERN: {r.content[0].text}")
+        naive_handle = r.content[0].text.split("handle=")[1]
+        say(f"  ...idle {IDLE_TTL:.0f}+s, the platform scales to zero...")
+        await anyio.sleep(IDLE_TTL + 2)
+        platform_events()
+        r = await modern.call_tool("get_report_naive", {"handle": naive_handle})
+        say(f"  -> {r.content[0].text}")
+        say("")
+        r = await modern.call_tool("start_report", {"topic": "statelessness"})
+        say(f"DONE RIGHT: {r.content[0].text}")
+        handle = r.content[0].text.split("handle=")[1]
+        say(f"  ...idle {IDLE_TTL:.0f}+s again — the starting instance dies...")
+        await anyio.sleep(IDLE_TTL + 2)
+        platform_events()
+        r = await modern.call_tool("get_report", {"handle": handle})
+        say(f"  -> {r.content[0].text}")
+
+        # --------------------------------------------------------- act 5 --
+        act(5, "MCP Apps: the tool result becomes UI")
+        say("boarding_pass is bound to a ui:// HTML resource via the Apps")
+        say("extension — its tool definition carries _meta.ui.resourceUri, and")
+        say("hosts that support MCP Apps render the tool's result as a card.\n")
+        tools = await modern.list_tools()
+        bp = next(t for t in tools.tools if t.name == "boarding_pass")
+        say(f"tool _meta: {bp.meta}")
+        r = await modern.call_tool(
+            "boarding_pass", {"reference": "FD-2607", "passenger": "J. van Creij"})
+        say(f"structured result: {r.structured_content}")
+        rr = await modern.read_resource("ui://flight-desk/boarding-pass")
+        html, mime = rr.contents[0].text, rr.contents[0].mime_type
+        say(f"resources/read ui://flight-desk/boarding-pass -> {mime}, "
+            f"{len(html)} bytes")
+        rendered = html + (
+            "<script>render(" + json.dumps(r.structured_content) + ")</script>"
+        )
+        out = "boarding-pass.html"
+        with open(out, "w") as f:
+            f.write(rendered)
+        say(f"Wrote {out} — data injected the way an MCP Apps host would feed")
+        say("it over the postMessage bridge. Open it in a browser.")
+        platform_events()
+
+    # ----------------------------------------------------------- epilogue --
+    platform_events()
+    with urllib.request.urlopen("http://127.0.0.1:9000/faas/status") as rq:
+        events = json.load(rq)["events"]
+    starts = sum(1 for e in events if e["kind"] == "COLD-START")
+    reaps = sum(1 for e in events if e["kind"] == "REAP")
+    print(f"\n{'=' * 74}")
+    print(f"Epilogue: this run cold-started {starts} instances and killed "
+          f"{reaps} of them.")
+    print("The legacy session died with its process (Act 1). The modern")
+    print("protocol never noticed: requests are self-contained, mid-call")
+    print("questions travel as sealed requestState, durable work lives behind")
+    print("handles in a shared store, and the UI is just another resource.")
+    print("That is what 'MCP is now stateless' buys: MCP servers have become")
+    print("ordinary serverless workloads.")
+    print("=" * 74)
+
+
+if __name__ == "__main__":
+    anyio.run(main)
