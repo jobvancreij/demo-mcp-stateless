@@ -11,8 +11,8 @@ moments.*
 
 On July 28th, 2026, the Model Context Protocol shipped its largest
 revision since launch. The headline: **MCP is now stateless.** No more
-`initialize` handshake. No more `Mcp-Session-Id`. No more held-open SSE
-stream waiting for the server to speak.
+`initialize` handshake. No more `Mcp-Session-Id`. No more standalone SSE
+stream held open for the server to send requests down.
 
 When I first read that, one question jumped out — the same one I've seen
 everywhere the change is discussed:
@@ -27,8 +27,8 @@ and kills any instance that sits idle for four seconds. Then one narrated
 client runs both protocol eras against it, using nothing but the official
 `mcp` SDK (2.0.0) — which conveniently still speaks both.
 
-Everything below is genuine output from one run. The run cold-started
-eight instances and killed seven of them.
+Everything below is real output from one run, trimmed only for line
+length. The run cold-started eight instances and killed seven of them.
 
 ## Two kinds of "state" — only one of them died
 
@@ -83,8 +83,9 @@ now. Session affinity was load-bearing.
 
 Switch the same SDK client to `mode="2026-07-28"` and the handshake is
 simply gone. The first packet is a real request (`tools/list`), because
-every request now carries its own protocol version, client identity, and
-capabilities in `_meta` — restated every time, remembered never. Three
+every request now carries its own protocol version and client
+capabilities in `_meta` (and, by convention, client identity) — restated
+every time, remembered never. Three
 concurrent calls scale the fleet out; the platform routes each to
 whatever process is free:
 
@@ -95,20 +96,27 @@ whatever process is free:
 ```
 
 Then the fleet idles back to **zero**, and the *same client object*
-keeps working — the next request just pays a ~500ms cold start. There was
-no session to lose:
+keeps working — the next request just pays a sub-second cold start. There
+was no session to lose:
 
 ```text
-[faas] REAP  i3 idle 4s -> killed (fleet now 0)
+[faas] REAP  i2 idle 4s -> killed (fleet now 2)
+[faas] REAP  i3 idle 4s -> killed (fleet now 1)
+[faas] REAP  i4 idle 4s -> killed (fleet now 0)
   -> instance=i5 (alive 0.0s)
 ```
 
-Worth noticing: my platform routes and rate-limit-logs every request by
-reading the new `Mcp-Method` / `Mcp-Name` HTTP headers only — it never
-parses a JSON body. The spec mirrors those fields out of the body exactly
-so that gateways, WAFs, and rate limiters can apply per-tool policy as
-plain HTTP metadata, and requires servers to reject header/body
-mismatches so nobody can lie to the gateway.
+Worth noticing: my platform routes and logs every request by reading the
+new `Mcp-Method` / `Mcp-Name` HTTP headers only — it never parses a JSON
+body. The spec mirrors those fields out of the body exactly so that
+gateways, WAFs, and rate limiters can apply per-tool policy as plain HTTP
+metadata, and requires servers to reject header/body mismatches so nobody
+can lie to the gateway. Send `Mcp-Name: whoami` over a body that calls
+`book_flight` and the SDK's server answers:
+
+```text
+-32020  mcp-name header does not match the request body's 'name' parameter
+```
 
 ## Act 3: A mid-call question that outlives the instance asking it
 
@@ -138,10 +146,26 @@ def book_flight(
 ```
 
 The tool body reads like straight-line code. But on the wire, round 1
-returns `resultType: "input_required"` plus a `requestState` — the
-server's mid-call context (route, fare, the pending question) sealed into
-an opaque AES-GCM blob that the **client** carries — and then the HTTP
+returns `resultType: "input_required"` carrying two things: the question
+itself, in a plaintext `inputRequests` map the client must answer, and a
+`requestState` — the server's resume context sealed into an opaque
+AES-GCM blob that the **client** carries back untouched. Then the HTTP
 request *ends*. No stream. No waiting process.
+
+Decrypted with the server's key, that blob is unglamorous, and that is
+the point — it is bookkeeping, not a session:
+
+```json
+{"v":1,"iat":1785353875.10,"exp":1785354475.10,
+ "m":"tools/call","t":"book_flight","a":"wWcUkXf-SFL6YKvWma4oUQ",
+ "s":"{\"v\":3,\"outcomes\":{},\"asked\":{\"__main__:choose_seat\":\"o2yHdzsUjxRe8EAnQF4CWQ\"}}",
+ "aud":"flight-desk"}
+```
+
+An expiry, the originating method and tool, a digest of the arguments it
+was minted for, which resolver is still pending, and the audience. The
+flight's route and fare aren't in there at all: the client re-sends the
+arguments on the retry, and the tool body computes the rest fresh.
 
 So I made the user slow. The elicitation callback in my demo "thinks"
 for six seconds — long past the idle TTL. The platform kills the
@@ -174,11 +198,21 @@ server = MCPServer(
 ```
 
 The SDK also offers `RequestStateSecurity.ephemeral()`, a per-process
-key — which would have failed this exact scenario. Ephemeral keys are the
-last place session-affinity thinking can hide. The spec is strict about
-the blob for good reason: it round-trips through the client, so servers
-must treat it as attacker-controlled — integrity-protect it, expire it,
-bind it to the principal. The SDK's default codec does all three.
+key — which would have failed this exact scenario. I checked rather than
+assumed: with an ephemeral key the retry completes on the instance that
+minted the state and comes back `-32602 Invalid or expired requestState`
+on any other. Ephemeral keys are the last place session-affinity thinking
+can hide.
+
+The spec is strict about the blob for good reason: it round-trips through
+the client, so servers **MUST** treat it as attacker-controlled and
+integrity-protect it, and **SHOULD** bound replay with a short expiry, a
+binding to the originating request, and a binding to the authenticated
+principal. The SDK splits that work: its default codec encrypts (so
+clients can't even read the state), and the framework's request-state
+boundary stamps and re-verifies the expiry, request binding and principal
+on every round trip. Tamper with the arguments and reuse the blob — I
+tried — and the retry is rejected on the request binding.
 
 ## Act 4: State that genuinely must persist
 
@@ -245,8 +279,10 @@ mid-run without breaking anything, here's the summary I'd offer:
   (`_meta`, mirrored into routable headers) instead of remembered by one
   process.
 - **Mid-call interaction state** rides in a sealed `requestState` blob
-  that the client carries between round trips — signed, expiring,
-  principal-bound, and readable by any instance holding the shared key.
+  that the client carries between round trips — encrypted, expiring,
+  bound to the request that minted it (and to the authenticated
+  principal, where there is one), and readable by any instance holding
+  the shared key.
 - **Genuinely durable state** lives behind explicit handles in a shared
   datastore, like any other web service.
 
@@ -266,8 +302,9 @@ this revision, they're rather good ones.
 ---
 
 *The demo — one server on the official `mcp` 2.0.0 SDK, a ~180-line
-local FaaS, and the narrated client — is a single folder; clone it and
-run `./run_demo.sh`. Primary sources: the
+local FaaS, and the narrated client — is a single folder:
+[github.com/jobvancreij/demo-mcp-stateless](https://github.com/jobvancreij/demo-mcp-stateless).
+Clone it and run `./run_demo.sh`. Primary sources: the
 [official 2026-07-28 spec](https://modelcontextprotocol.io/specification/2026-07-28),
 the [release post](https://blog.modelcontextprotocol.io/posts/2026-07-28/),
 and the [MRTR pattern](https://modelcontextprotocol.io/specification/2026-07-28/basic/patterns/mrtr).*

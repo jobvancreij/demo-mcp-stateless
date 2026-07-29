@@ -83,9 +83,9 @@ async def main():
 
     async def on_elicit(context, params):
         say(f'  [user is asked] "{params.message}"')
-        say(f"  ...the user thinks about it for {IDLE_TTL + 1.5:.0f}s (long past")
+        say(f"  ...the user thinks about it for {IDLE_TTL + 2:.0f}s (long past")
         say("  the idle TTL — the instance that asked will not survive this)...")
-        await anyio.sleep(IDLE_TTL + 1.5)
+        await anyio.sleep(IDLE_TTL + 2)
         platform_events()
         say('  [user answers] "window"')
         return types.ElicitResult(action="accept", content={"seat": "window"})
@@ -142,7 +142,7 @@ async def main():
         platform_events()
         say("")
         say("This works across instance death ONLY because every instance")
-        say("shares the same request-state key (RequestStateSecurity(keys=[...]))." )
+        say("shares the same request-state key (RequestStateSecurity(keys=[...])).")
         say("The SDK's ephemeral() default-per-process key would fail here —")
         say("the last place session-affinity thinking can hide.")
 

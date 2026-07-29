@@ -10,8 +10,15 @@ new one never notices, including a mid-call user question whose asking
 instance is dead before the answer arrives.
 
 ```bash
-./run_demo.sh        # needs uv; creates .venv on first run
+git clone https://github.com/jobvancreij/demo-mcp-stateless
+cd demo-mcp-stateless
+./run_demo.sh        # needs uv + Python >= 3.11; creates .venv on first run
 ```
+
+Binds `127.0.0.1:9000` (the gateway) and `127.0.0.1:9102+` (instances);
+the script refuses to start if a previous gateway still holds `:9000`.
+The whole run takes about 40 seconds — most of it deliberate idling,
+waiting for the reaper.
 
 ## What's in the box
 
@@ -53,3 +60,12 @@ implementation in Act 1). The platform is the toy part: a ~180-line
 process manager standing in for Lambda/Cloud Run/Workers. Out of scope:
 OAuth, `Origin` validation hardening, SSE streaming responses,
 `subscriptions/listen`.
+
+Two consequences of `json_response=True` (every reply a plain JSON
+object, which keeps the gateway trivially bufferable) are worth naming.
+`book_flight` is 2026-07-28-only: a legacy session would need the SSE
+back-channel to deliver `elicitation/create`, and answers
+`no back-channel for server-initiated requests` without it — so Act 1
+uses `whoami`. And because there is no authenticated transport here, the
+sealed `requestState` is bound to its originating request, expiry and
+audience, but not to a principal; add OAuth and the SDK binds that too.

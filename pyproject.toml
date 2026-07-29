@@ -1,5 +1,5 @@
 [project]
-name = "mcp-serverless-demo"
+name = "demo-mcp-stateless"
 version = "1.0.0"
 description = "Old vs new MCP on a local serverless platform, using the official SDK"
 requires-python = ">=3.11"

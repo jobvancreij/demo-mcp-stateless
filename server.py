@@ -154,8 +154,11 @@ async def whoami(hold_ms: int = 0) -> str:
 
 # MRTR, the SDK way: the `seat` parameter is filled by asking the user.
 # On 2026-07-28 the framework turns the Elicit into an InputRequiredResult
-# with sealed requestState and finishes the tool on the retry; on a legacy
-# connection the very same code asks over the session's back-channel.
+# with sealed requestState and finishes the tool on the retry.
+# (The same tool body also serves a legacy session, but only over an SSE
+# back-channel: under the `json_response=True` below, a legacy client calling
+# this tool gets "no back-channel for server-initiated requests". The demo
+# calls it on 2026-07-28 only; the legacy act uses `whoami`.)
 class SeatChoice(BaseModel):
     seat: Literal["window", "aisle"]
 

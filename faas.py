@@ -42,6 +42,7 @@ BASE_PORT = 9101
 _lock = threading.Lock()
 _fleet: dict[str, dict] = {}    # name -> {port, proc, busy, last_used, born}
 _counter = 0
+_starting = 0                   # slots reserved by in-flight cold starts
 _events: list[dict] = []
 
 
@@ -83,15 +84,25 @@ def cold_start() -> str:
 def acquire_instance() -> str:
     """A free warm instance if one exists, else a cold start (the essence
     of serverless routing: the caller never knows or cares which)."""
+    global _starting
     while True:
         with _lock:
             for name, inst in _fleet.items():
                 if not inst["busy"]:
                     inst["busy"] = True
                     return name
-            room = len(_fleet) < MAX_FLEET
+            # Reserve the slot BEFORE releasing the lock: cold_start() runs
+            # unlocked, so counting only _fleet would let N racing callers
+            # each see room and overshoot MAX_FLEET.
+            room = len(_fleet) + _starting < MAX_FLEET
+            if room:
+                _starting += 1
         if room:
-            return cold_start()
+            try:
+                return cold_start()
+            finally:
+                with _lock:
+                    _starting -= 1
         time.sleep(0.02)  # fleet maxed out and busy: queue
 
 
@@ -111,13 +122,15 @@ def reaper() -> None:
         with _lock:
             for name, inst in list(_fleet.items()):
                 if not inst["busy"] and now - inst["last_used"] > IDLE_TTL:
-                    doomed.append((name, inst))
                     del _fleet[name]
-        for name, inst in doomed:
+                    # Remaining count is taken here, not after the loop: two
+                    # instances reaped in one pass must not both log "now 0".
+                    doomed.append((name, inst, len(_fleet)))
+        for name, inst, remaining in doomed:
             inst["proc"].terminate()   # exact child PID, nothing broader
             inst["proc"].wait(timeout=5)
             log_event("REAP", f"{name} idle {IDLE_TTL:.0f}s -> killed "
-                              f"(fleet now {len(_fleet)})")
+                              f"(fleet now {remaining})")
 
 
 class Gateway(BaseHTTPRequestHandler):
