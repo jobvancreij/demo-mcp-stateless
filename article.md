@@ -90,10 +90,18 @@ concurrent calls scale the fleet out; the platform routes each to
 whatever process is free:
 
 ```text
-  -> instance=i2 (alive 1.3s)
+[faas] ROUTE      tools/call  whoami  -> i2
+[faas] COLD-START i4 (pid 2231055) ready in 508ms
+[faas] ROUTE      tools/call  whoami  -> i4
+[faas] COLD-START i3 (pid 2231054) ready in 528ms
+[faas] ROUTE      tools/call  whoami  -> i3
+  -> instance=i2 (alive 1.2s)
   -> instance=i3 (alive 1.2s)
-  -> instance=i4 (alive 1.3s)
+  -> instance=i4 (alive 1.2s)
 ```
+
+One warm process took the first call; the other two arrived while it was
+busy, so the platform built two more processes to meet them.
 
 Then the fleet idles back to **zero**, and the *same client object*
 keeps working — the next request just pays a sub-second cold start. There
@@ -101,8 +109,9 @@ was no session to lose:
 
 ```text
 [faas] REAP  i2 idle 4s -> killed (fleet now 2)
-[faas] REAP  i3 idle 4s -> killed (fleet now 1)
-[faas] REAP  i4 idle 4s -> killed (fleet now 0)
+[faas] REAP  i4 idle 4s -> killed (fleet now 1)
+[faas] REAP  i3 idle 4s -> killed (fleet now 0)
+[faas] COLD-START i5 (pid 2231204) ready in 487ms
   -> instance=i5 (alive 0.0s)
 ```
 
