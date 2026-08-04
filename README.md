@@ -29,6 +29,7 @@ waiting for the reaper.
 | `client.py`   | The narrated walkthrough (five acts, official SDK `Client` in both `mode="legacy"` and `mode="2026-07-28"`). |
 | `run_demo.sh` | Starts the platform, runs the client, kills exactly the PID it started. |
 | `article.md`  | Companion Medium article draft. |
+| `docs/`       | The two article figures — old-vs-new request shape, and the MRTR timeline across instance death. SVG sources plus rendered PNGs; `docs/render.sh` rebuilds the PNGs with headless Chrome. |
 
 ## The five acts
 

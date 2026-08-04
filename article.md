@@ -49,6 +49,16 @@ client mid-tool-call, an SSE stream had to stay open to that same
 process. Sessions and streams are exactly the things load balancers and
 serverless platforms refuse to respect.
 
+![Two sequence diagrams side by side. Left, "Before · 2025-11-25": a
+client sends initialize and two tools/call requests that all must reach
+one process, i1, which holds the session, an open SSE stream, negotiated
+capabilities and tool state; after the platform reaps i1, the next call
+hits a fresh process and comes back "Session not found". Right, "After ·
+2026-07-28": three requests, each carrying its own _meta with protocol
+version and capabilities, are answered by three different processes —
+i2, i7 and i9 — with the fleet reaped to zero in
+between.](docs/old-vs-new.png)
+
 ## Act 1: The old pattern meets a serverless platform
 
 The SDK's `Client(url, mode="legacy")` speaks the pre-2026 protocol
@@ -195,6 +205,14 @@ The instance that asked is dead. A process that did not exist when the
 question was asked unseals the state and completes the booking. The
 client's SDK drove the retry automatically; the tool author wrote none of
 it.
+
+![A timeline over seven seconds with three lanes: client, i5 and i6. At
+t=0 the client sends tools/call book_flight to i5; i5 replies
+input_required plus a sealed requestState and the HTTP request ends. i5
+is reaped at t=4s while the question is still open. The user answers at
+t=6s; i6 cold-starts in 466ms, receives the retry carrying the same
+sealed requestState, and returns the completed
+booking.](docs/mrtr-across-death.png)
 
 One production detail matters enormously here: every instance must share
 the request-state key —

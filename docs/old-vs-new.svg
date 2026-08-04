@@ -1,0 +1,108 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="720" viewBox="0 0 1200 720" font-family="Inter, 'Helvetica Neue', Helvetica, Arial, sans-serif">
+  <style>
+    .kicker { font-size: 11.5px; letter-spacing: 1.7px; fill: #8a8578; font-weight: 600; }
+    .title  { font-size: 21px; fill: #14213d; font-weight: 700; }
+    .box    { fill: #ffffff; stroke: #14213d; stroke-width: 1.4; }
+    .boxlite{ fill: #ffffff; stroke: #c9c3b6; stroke-width: 1.2; }
+    .lbl    { font-size: 14px; fill: #14213d; font-weight: 600; }
+    .sub    { font-size: 12px; fill: #7d7768; }
+    .wire   { font-size: 12.5px; fill: #14213d; font-family: 'DejaVu Sans Mono', Menlo, Consolas, monospace; }
+    .wiremut{ font-size: 11.5px; fill: #8a8578; font-family: 'DejaVu Sans Mono', Menlo, Consolas, monospace; }
+    .arrow  { stroke: #14213d; stroke-width: 1.3; fill: none; }
+    .life   { stroke: #cfc9bc; stroke-width: 1.2; stroke-dasharray: 3 4; }
+    .rule   { stroke: #ddd7ca; stroke-width: 1; }
+    .fail   { fill: #b3261e; }
+    .failst { stroke: #b3261e; stroke-width: 1.4; fill: none; }
+    .foot   { font-size: 13px; fill: #5c5648; }
+  </style>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0.5 L9,5 L0,9.5 z" fill="#14213d"/>
+    </marker>
+    <marker id="ar" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0.5 L9,5 L0,9.5 z" fill="#b3261e"/>
+    </marker>
+  </defs>
+
+  <rect width="1200" height="720" fill="#faf8f4"/>
+  <line x1="600" y1="52" x2="600" y2="516" class="rule"/>
+
+  <!-- ================= LEFT : BEFORE ================= -->
+  <text x="56" y="76" class="kicker">BEFORE · 2025-11-25</text>
+  <text x="56" y="106" class="title">One session, pinned to one process</text>
+
+  <rect x="56" y="146" width="98" height="38" rx="8" class="boxlite"/>
+  <text x="105" y="170" class="lbl" text-anchor="middle">client</text>
+  <line x1="105" y1="184" x2="105" y2="500" class="life"/>
+
+  <!-- the one process everything must reach -->
+  <rect x="392" y="146" width="172" height="152" rx="10" class="box"/>
+  <text x="410" y="172" class="lbl">i1</text>
+  <line x1="392" y1="186" x2="564" y2="186" class="rule"/>
+  <text x="410" y="209" class="wiremut">session 6c57…</text>
+  <text x="410" y="231" class="wiremut">SSE stream open</text>
+  <text x="410" y="253" class="wiremut">negotiated caps</text>
+  <text x="410" y="275" class="wiremut">your tool state</text>
+
+  <path d="M105,214 H386" class="arrow" marker-end="url(#a)"/>
+  <text x="115" y="208" class="wire">initialize</text>
+
+  <path d="M105,252 H386" class="arrow" marker-end="url(#a)"/>
+  <text x="115" y="246" class="wire">tools/call  + session id</text>
+
+  <path d="M105,290 H386" class="arrow" marker-end="url(#a)"/>
+  <text x="115" y="284" class="wire">tools/call  + session id</text>
+
+  <text x="185" y="326" class="sub">every request must reach this exact process</text>
+
+  <!-- the reap -->
+  <line x1="56" y1="372" x2="564" y2="372" stroke="#b3261e" stroke-width="1" stroke-dasharray="4 4"/>
+  <text x="56" y="364" class="wiremut" fill="#b3261e">platform reaps i1 — idle 4s</text>
+
+  <rect x="392" y="410" width="172" height="44" rx="10" class="boxlite" stroke-dasharray="5 4"/>
+  <text x="410" y="438" class="lbl" fill="#7d7768">i2 · fresh process</text>
+
+  <path d="M105,432 H386" class="arrow" marker-end="url(#a)"/>
+  <text x="115" y="426" class="wire">tools/call  + session id</text>
+
+  <path d="M386,472 H111" class="failst" marker-end="url(#ar)"/>
+  <text x="150" y="492" class="wire" fill="#b3261e">✕  Session not found</text>
+
+  <!-- ================= RIGHT : AFTER ================= -->
+  <text x="656" y="76" class="kicker">AFTER · 2026-07-28</text>
+  <text x="656" y="106" class="title">Every request stands on its own</text>
+
+  <rect x="656" y="146" width="98" height="38" rx="8" class="boxlite"/>
+  <text x="705" y="170" class="lbl" text-anchor="middle">client</text>
+  <line x1="705" y1="184" x2="705" y2="500" class="life"/>
+
+  <rect x="992" y="192" width="172" height="44" rx="10" class="box"/>
+  <text x="1010" y="220" class="lbl">i2</text>
+
+  <rect x="992" y="278" width="172" height="44" rx="10" class="box"/>
+  <text x="1010" y="306" class="lbl">i7</text>
+
+  <rect x="992" y="410" width="172" height="44" rx="10" class="box"/>
+  <text x="1010" y="438" class="lbl">i9</text>
+
+  <path d="M705,214 H986" class="arrow" marker-end="url(#a)"/>
+  <text x="715" y="197" class="wire">tools/list</text>
+  <text x="715" y="209" class="wiremut">_meta{ version, capabilities }</text>
+
+  <path d="M705,300 H986" class="arrow" marker-end="url(#a)"/>
+  <text x="715" y="283" class="wire">tools/call</text>
+  <text x="715" y="295" class="wiremut">_meta{ version, capabilities }</text>
+
+  <line x1="656" y1="358" x2="1164" y2="358" stroke="#b8860b" stroke-width="1" stroke-dasharray="4 4"/>
+  <text x="656" y="350" class="wiremut" fill="#9a7209">fleet reaped to zero — nothing survives</text>
+
+  <path d="M705,432 H986" class="arrow" marker-end="url(#a)"/>
+  <text x="715" y="415" class="wire">tools/call</text>
+  <text x="715" y="427" class="wiremut">_meta{ version, capabilities }</text>
+
+  <text x="992" y="474" class="sub">a process that did not exist</text>
+  <text x="992" y="490" class="sub">when the last one was sent</text>
+
+  <text x="56" y="556" class="foot">Same infrastructure, same SDK. On the left the session is load-bearing, so a scale-to-zero platform breaks it.</text>
+  <text x="56" y="578" class="foot">On the right there is nothing to lose: protocol version and capabilities are restated in every request.</text>
+</svg>
