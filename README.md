@@ -59,7 +59,7 @@ waiting for the reaper.
 
 Server and client are the unmodified official SDK, so the wire format is
 the SDK's real 2026-07-28 implementation (and its real legacy
-implementation in Act 1). The platform is the toy part: a ~200-line
+implementation in Act 1). The platform is the toy part: a sub-300-line
 process manager standing in for Lambda/Cloud Run/Workers. Out of scope:
 OAuth, `Origin` validation hardening, SSE streaming responses,
 `subscriptions/listen` — note that last one still exists in this revision,

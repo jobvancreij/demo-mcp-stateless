@@ -18,6 +18,8 @@ each check names exactly which instance did what.
 Usage: .venv/bin/python probes.py
 """
 
+import contextlib
+import fcntl
 import http.client
 import json
 import os
@@ -41,18 +43,58 @@ _META = {
 }
 
 
+@contextlib.contextmanager
+def sole_instance():
+    """Refuse to run while another probes.py is running.
+
+    The per-port check in start() catches a leftover server, but two copies
+    launched at the same instant can both see a port free before either child
+    binds it. One exclusive lock removes the race outright rather than
+    narrowing it.
+    """
+    path = os.path.join(HERE, ".probes.lock")
+    with open(path, "w") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            raise RuntimeError(
+                "another probes.py is already running — refusing to start, "
+                "because its servers would answer this run's checks")
+        yield
+
+
 def start(name: str, port: int, ephemeral: bool = False) -> subprocess.Popen:
+    """Start one instance, refusing to mistake anyone else's for ours.
+
+    Connecting to the port is not proof of ownership: a second copy of this
+    script (or a leftover server) already listening there would make every
+    check below silently PASS against someone else's process. For a script
+    whose only job is verification, a false PASS is the worst outcome there
+    is, so the port must be provably free first and the child provably alive
+    after.
+    """
+    with socket.socket() as probe:
+        try:
+            probe.bind(("127.0.0.1", port))
+        except OSError:
+            raise RuntimeError(
+                f"port {port} is already in use — another probes.py or a "
+                f"leftover server is running; refusing to test against it")
     env = {**os.environ, "INSTANCE": name, "PORT": str(port)}
     if ephemeral:
         env["REQUEST_STATE_MODE"] = "ephemeral"
     proc = subprocess.Popen([PYTHON, os.path.join(HERE, "server.py")], env=env)
     deadline = time.monotonic() + 20
     while True:
+        if proc.poll() is not None:
+            raise RuntimeError(f"{name} died during startup")
         try:
             socket.create_connection(("127.0.0.1", port), timeout=0.2).close()
             return proc
         except OSError:
-            if proc.poll() is not None or time.monotonic() >= deadline:
+            if time.monotonic() >= deadline:
+                proc.kill()
+                proc.wait()
                 raise RuntimeError(f"{name} never came up")
             time.sleep(0.02)
 
@@ -99,14 +141,16 @@ def main() -> int:
         if not ok:
             failures.append(label)
 
-    a = start("shared-a", 9201)
-    b = start("shared-b", 9202)
-    c = start("ephem-c", 9203, ephemeral=True)
-    d = start("ephem-d", 9204, ephemeral=True)
-    print("started shared-a:9201 shared-b:9202 (shared key), "
-          "ephem-c:9203 ephem-d:9204 (per-process keys)")
-
+    # Inside the try from the first spawn onward, so a failure to start the
+    # fourth server still tears down the three already running.
+    started: list[subprocess.Popen] = []
     try:
+        for args in (("shared-a", 9201, False), ("shared-b", 9202, False),
+                     ("ephem-c", 9203, True), ("ephem-d", 9204, True)):
+            started.append(start(args[0], args[1], args[2]))
+        print("started shared-a:9201 shared-b:9202 (shared key), "
+              "ephem-c:9203 ephem-d:9204 (per-process keys)")
+
         # -- 1 ------------------------------------------------------------
         head("PROBE 1 — the mirrored headers are enforced, not decorative")
         print("  POST tools/call with body name='book_flight' but a header")
@@ -201,8 +245,10 @@ def main() -> int:
         print("  reintroduced by a default.")
 
     finally:
-        for proc in (a, b, c, d):
-            proc.terminate()
+        for proc in started:
+            if proc.poll() is None:
+                proc.terminate()
+        for proc in started:
             try:
                 proc.wait(timeout=5)
             except subprocess.TimeoutExpired:
@@ -217,4 +263,11 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        with sole_instance():
+            sys.exit(main())
+    except RuntimeError as exc:
+        # A setup failure must read as a refusal, not as a stack trace that
+        # could be mistaken for one of the checks failing.
+        print(f"probes.py: {exc}", file=sys.stderr)
+        sys.exit(2)

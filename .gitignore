@@ -3,3 +3,4 @@ __pycache__/
 .venv/
 boarding-pass.html
 .idea/
+.probes.lock

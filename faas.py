@@ -10,8 +10,9 @@ Cloudflare Workers do, minus everything irrelevant to the argument:
   - concurrent requests SCALE OUT the fleet (capped at MAX_FLEET);
   - an instance idle for IDLE_TTL seconds is KILLED — scale to zero;
   - requests are routed to whatever instance happens to be free. There is
-    no stickiness: two requests from the same client may hit two
-    different processes, or the same port recycled into a new process.
+    no stickiness: two consecutive requests from the same client routinely
+    land on two different processes, and the process that answers one may
+    not have existed when the previous one was sent.
 
 It dispatches to whatever process is free, and logs each request from the
 Mcp-Method / Mcp-Name headers the new spec mirrors out of the body — it
@@ -46,6 +47,11 @@ _fleet: dict[str, dict] = {}    # name -> {port, proc, busy, last_used, born}
 _counter = 0
 _starting = 0                   # slots reserved by in-flight cold starts
 _events: list[dict] = []
+# Every child we have ever spawned, recorded the instant Popen returns. _fleet
+# only gains an entry once the instance answers, so a SIGTERM arriving during a
+# cold start would otherwise leave that child running forever — and an orphan
+# holding an instance port is exactly what breaks the next run (see cold_start).
+_spawned: list[subprocess.Popen] = []
 
 
 def log_event(kind: str, detail: str) -> None:
@@ -55,31 +61,56 @@ def log_event(kind: str, detail: str) -> None:
     print(f"[faas {stamp}] {kind:<10} {detail}", flush=True)
 
 
+def port_is_free(port: int) -> bool:
+    """True if nothing currently holds `port`."""
+    with socket.socket() as probe:
+        try:
+            probe.bind(("127.0.0.1", port))
+        except OSError:
+            return False
+    return True
+
+
 def cold_start() -> str:
     """Spawn a fresh instance process and wait until it accepts connections."""
     global _counter
     with _lock:
         _counter += 1
         name, port = f"i{_counter}", BASE_PORT + _counter
+    # "Someone is listening" is NOT proof that our own child came up. An
+    # instance orphaned by an interrupted run still holds its port, and without
+    # this check the next gateway would connect to it on the first try, log a
+    # 1ms cold start, and then route real traffic to a process it neither owns
+    # nor can reap — the measured latency this whole demo rests on, faked.
+    if not port_is_free(port):
+        raise RuntimeError(
+            f"port {port} is already held by another process (an instance "
+            f"orphaned by an earlier run?) — refusing to adopt it as {name}")
     t0 = time.monotonic()
     proc = subprocess.Popen(
         [PYTHON, os.path.join(HERE, "server.py")],
         env={**os.environ, "INSTANCE": name, "PORT": str(port)},
     )
+    with _lock:
+        _spawned.append(proc)
     deadline = time.monotonic() + 20
     while True:
+        # Checked before the connect, not only after a failed one: a child that
+        # lost a port race dies WITHOUT this loop ever seeing an OSError,
+        # because the winner answers on its behalf.
+        if proc.poll() is not None:
+            raise RuntimeError(f"instance {name} died during cold start")
         try:
             socket.create_connection(("127.0.0.1", port), timeout=0.2).close()
             break
         except OSError:
-            if proc.poll() is not None:
-                raise RuntimeError(f"instance {name} died during cold start")
             if time.monotonic() >= deadline:
                 # Falling out of the loop on the deadline used to register the
                 # instance as healthy and log a 20s "ready" — every later
                 # request would then be proxied to a port nobody is listening
                 # on. A hung child is a cold-start failure, same as a dead one.
                 proc.kill()
+                proc.wait()
                 raise RuntimeError(f"instance {name} never accepted connections")
             time.sleep(0.02)
     ms = (time.monotonic() - t0) * 1000
@@ -205,7 +236,14 @@ class Gateway(BaseHTTPRequestHandler):
                                                 "transfer-encoding",
                                                 "connection")]
             except OSError as exc:
+                # Evict it: an instance that failed to answer is not coming
+                # back, and leaving it in _fleet sends the next few requests
+                # straight back to the same corpse until the reaper notices.
                 log_event("ERROR", f"upstream {name} failed: {exc}")
+                with _lock:
+                    dead = _fleet.pop(name, None)
+                if dead is not None and dead["proc"].poll() is None:
+                    dead["proc"].terminate()
                 self.send_error(502, "upstream instance failed")
                 return
             self.send_response(status)
@@ -221,11 +259,21 @@ class Gateway(BaseHTTPRequestHandler):
 
 
 def shutdown(*_):
+    # _spawned, not _fleet: a child still mid-cold-start is not in _fleet yet,
+    # and killing the gateway during that window is exactly how an orphan that
+    # holds an instance port for the rest of the day gets created.
     with _lock:
-        procs = [inst["proc"] for inst in _fleet.values()]
+        procs = list(_spawned)
+        _spawned.clear()
         _fleet.clear()
     for proc in procs:
-        proc.terminate()
+        if proc.poll() is None:
+            proc.terminate()
+    for proc in procs:
+        try:
+            proc.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            proc.kill()
     sys.exit(0)
 
 

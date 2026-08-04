@@ -21,11 +21,10 @@ The run below cold-started eight server processes and killed seven of them.
 The old protocol died in Act 1. The new one booked a flight using a process
 that did not exist when the user was asked the question.
 
-Every `[faas]` block below is real output from that one run, trimmed only for
-line length. The four adversarial checks — a lying header, the decrypted blob,
-a tampered replay, a deliberately misconfigured key — need either a dishonest
-client or a broken server, so they live in a separate script; their output is
-labelled where it appears. Both are in [the repo](#the-demo).
+Every `[faas]` block below is real output from that one run, trimmed for line
+length and interleaved into chronological order. Blocks marked `probes.py` come
+from a second script, because checking that a lie is rejected needs a client
+willing to tell one. Both are in [the repo](#the-demo).
 
 ## Two kinds of "state" — only one of them died
 
@@ -129,19 +128,25 @@ method and tool name in every `ROUTE` line come from the new `Mcp-Method` and
 `Mcp-Name` HTTP headers, which the transport mirrors out of the body
 precisely so that gateways, WAFs and rate limiters can apply per-tool policy
 as plain HTTP metadata. (Mine picks the first free process rather than routing
-*on* those values, but a real gateway doing per-tool rate limiting reads
-exactly these two headers and nothing else.)
+*on* those values — it only logs them. A real gateway applying per-tool policy
+reads the same headers and likewise never opens the body.)
 
 The mirror is enforced in both directions. Send `Mcp-Name: whoami` over a body
 that calls `book_flight` and the server refuses to let you lie to the gateway
 (`probes.py`):
 
 ```text
-HTTP 400  -32020  mcp-name header does not match the request body's 'name' parameter
+HTTP 400  -32020
+mcp-name header does not match the request body's 'name' parameter
 ```
 
-The mirrored set is exactly three: `MCP-Protocol-Version`, `Mcp-Method`,
-`Mcp-Name`. Client capabilities stay in the body.
+Three headers are mirrored on every request — `MCP-Protocol-Version`,
+`Mcp-Method`, `Mcp-Name` — and a server can opt individual tool *parameters*
+in as well: annotate one with `x-mcp-header` in the tool's `inputSchema` and
+conforming clients must send its value as `Mcp-Param-{Name}`, under the same
+must-match-the-body rule. So a gateway can rate-limit `execute_sql` per
+`Mcp-Param-Region` without ever opening the JSON. Client capabilities are the
+thing that stays in the body.
 
 ## Act 3: A mid-call question that outlives the instance asking it
 
@@ -157,7 +162,8 @@ class SeatChoice(BaseModel):
     seat: Literal["window", "aisle"]
 
 def choose_seat(origin: str, destination: str) -> Elicit[SeatChoice]:
-    return Elicit(f"Booking {origin}->{destination}: window or aisle?", SeatChoice)
+    return Elicit(
+        f"Booking {origin}->{destination}: window or aisle?", SeatChoice)
 
 @server.tool()
 def book_flight(
@@ -174,7 +180,7 @@ answer, and a `requestState` — the server's resume context sealed into an
 opaque AES-GCM blob that the **client** carries back untouched. Then the HTTP
 request *ends*. No stream. No waiting process.
 
-Decrypted with the server's key, the blob is boring:
+Decrypted with the server's key (`probes.py`), the blob is boring:
 
 ```json
 {"v": 1,
@@ -218,10 +224,12 @@ t=6s; i6 cold-starts, receives the retry carrying the same
 sealed requestState, and returns the completed
 booking.](docs/mrtr-across-death.png)
 
-Because the blob round-trips through the client, the spec is strict about it:
-servers **MUST** treat it as attacker-controlled and integrity-protect it, and
-**SHOULD** bound replay with a short expiry, a binding to the originating
-request, and a binding to the authenticated principal. `probes.py` tests the
+Because the blob round-trips through the client, the spec is strict about it.
+Servers **MUST** treat it as attacker-controlled, and **MUST** integrity-protect
+it whenever it influences authorization, resource access or business logic —
+which is to say, whenever it is doing anything. They **SHOULD** bound replay
+with a short expiry, a binding to the originating request, and a binding to the
+authenticated principal. `probes.py` tests the
 middle one: same blob, same answer, one argument changed from TYO to LHR.
 
 ```text
@@ -266,7 +274,7 @@ picked it up. This is the failure mode that passes every single-replica test
 and appears the day you add a second pod, behind an error message that says
 nothing about keys.
 
-### One more thing about that tool body
+### Your tool body runs twice
 
 `book_flight` *looks* like straight-line code that pauses. It isn't. It runs
 from the top on **both** round trips, in this case in two different
@@ -325,21 +333,22 @@ needs nothing between requests runs anywhere HTTP runs.
    handle waiting to be minted.
 3. **Make any tool that elicits idempotent up to its first `Resolve`.** It will
    run twice.
-4. **Delete the body-parsing middleware in your gateway.** `Mcp-Method` and
-   `Mcp-Name` are there now, and servers must reject requests that disagree
-   with them.
-5. **`mode="legacy"` is your bridge.** Both eras will coexist for a while, and
-   backward-compatibility detection is specified.
+4. **Stop parsing bodies to route.** `Mcp-Method` and `Mcp-Name` arrive as
+   headers, `x-mcp-header` promotes the specific arguments you need alongside
+   them, and servers must reject anything that disagrees with the body.
+5. **Run your tests against two replicas and a process killer.** Every failure
+   in this article is invisible with one instance and deterministic with two.
+   `mode="legacy"` keeps old clients working while you fix them.
 
-The migration is real work; this is a breaking change. But the direction is
-hard to argue with. MCP servers have stopped being a special kind of software
-that needs coddling. They're just web services now.
+It's a breaking change and the migration is real work. What you get back is
+the ability to run an MCP server the way you run everything else. They're just
+web services now.
 
 ---
 
 <a id="the-demo"></a>
-*The demo — one server on the official `mcp` 2.0.0 SDK, a ~200-line local
-FaaS, the narrated client, and `probes.py` (the adversarial checks: header
+*The demo — one server on the official `mcp` 2.0.0 SDK, a local FaaS
+under 300 lines, the narrated client, and `probes.py` (the adversarial checks: header
 mismatch, blob decryption, argument tampering, and the ephemeral-key failure,
 each one actually executed) — is a single folder:
 [github.com/jobvancreij/demo-mcp-stateless](https://github.com/jobvancreij/demo-mcp-stateless).
