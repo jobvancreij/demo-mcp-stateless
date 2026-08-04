@@ -13,8 +13,10 @@ Cloudflare Workers do, minus everything irrelevant to the argument:
     no stickiness: two requests from the same client may hit two
     different processes, or the same port recycled into a new process.
 
-It routes and logs using only the Mcp-Method / Mcp-Name headers the new
-spec mirrors out of the body — it never parses a JSON body.
+It dispatches to whatever process is free, and logs each request from the
+Mcp-Method / Mcp-Name headers the new spec mirrors out of the body — it
+never parses a JSON body. (A real gateway applying per-tool policy reads
+exactly those two headers and nothing else, for the same reason.)
 
 Endpoints:  POST /mcp  (proxied to an instance)
             GET  /faas/status  (fleet + event log, for the demo narration)
@@ -65,13 +67,20 @@ def cold_start() -> str:
         env={**os.environ, "INSTANCE": name, "PORT": str(port)},
     )
     deadline = time.monotonic() + 20
-    while time.monotonic() < deadline:
+    while True:
         try:
             socket.create_connection(("127.0.0.1", port), timeout=0.2).close()
             break
         except OSError:
             if proc.poll() is not None:
                 raise RuntimeError(f"instance {name} died during cold start")
+            if time.monotonic() >= deadline:
+                # Falling out of the loop on the deadline used to register the
+                # instance as healthy and log a 20s "ready" — every later
+                # request would then be proxied to a port nobody is listening
+                # on. A hung child is a cold-start failure, same as a dead one.
+                proc.kill()
+                raise RuntimeError(f"instance {name} never accepted connections")
             time.sleep(0.02)
     ms = (time.monotonic() - t0) * 1000
     with _lock:
@@ -128,7 +137,15 @@ def reaper() -> None:
                     doomed.append((name, inst, len(_fleet)))
         for name, inst, remaining in doomed:
             inst["proc"].terminate()   # exact child PID, nothing broader
-            inst["proc"].wait(timeout=5)
+            try:
+                inst["proc"].wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                # A child that ignores SIGTERM must not take the reaper thread
+                # down with it: without this, one stuck instance ends reaping
+                # for the rest of the run and every later act narrates a
+                # scale-to-zero that never happened.
+                inst["proc"].kill()
+                inst["proc"].wait()
             log_event("REAP", f"{name} idle {IDLE_TTL:.0f}s -> killed "
                               f"(fleet now {remaining})")
 
@@ -157,28 +174,49 @@ class Gateway(BaseHTTPRequestHandler):
 
     def do_POST(self):
         body = self.rfile.read(int(self.headers.get("Content-Length", 0)))
-        name = acquire_instance()
+        try:
+            name = acquire_instance()
+        except Exception as exc:
+            # A cold start that fails must still answer. Letting this escape
+            # closes the socket with no status line at all, so the client sees
+            # a bare connection reset instead of the reason.
+            log_event("ERROR", f"cold start failed: {exc}")
+            self.send_error(503, "no instance available")
+            return
         # The routing log below reads ONLY mirrored headers — never the body.
         log_event("ROUTE", f"{self.headers.get('Mcp-Method', '(legacy)'):<14}"
                            f" {self.headers.get('Mcp-Name') or '-':<20} -> {name}")
+        conn = None
         try:
-            with _lock:
-                port = _fleet[name]["port"]
-            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=30)
-            conn.request("POST", self.path, body=body,
-                         headers={k: v for k, v in self.headers.items()
-                                  if k.lower() != "host"})
-            resp = conn.getresponse()
-            payload = resp.read()
-            self.send_response(resp.status)
-            for k, v in resp.getheaders():
-                if k.lower() not in ("date", "server", "transfer-encoding",
-                                     "connection"):
-                    self.send_header(k, v)
+            # Talk to the instance first, and only then start writing our own
+            # response — so an upstream failure can still be reported as a 502
+            # rather than arriving after the headers are already on the wire.
+            try:
+                with _lock:
+                    port = _fleet[name]["port"]
+                conn = http.client.HTTPConnection("127.0.0.1", port, timeout=30)
+                conn.request("POST", self.path, body=body,
+                             headers={k: v for k, v in self.headers.items()
+                                      if k.lower() != "host"})
+                resp = conn.getresponse()
+                payload, status = resp.read(), resp.status
+                headers = [(k, v) for k, v in resp.getheaders()
+                           if k.lower() not in ("date", "server",
+                                                "transfer-encoding",
+                                                "connection")]
+            except OSError as exc:
+                log_event("ERROR", f"upstream {name} failed: {exc}")
+                self.send_error(502, "upstream instance failed")
+                return
+            self.send_response(status)
+            for k, v in headers:
+                self.send_header(k, v)
             self.end_headers()
             self.wfile.write(payload)
-            conn.close()
         finally:
+            if conn is not None:
+                conn.close()   # in the finally: a broken client pipe on the
+                               # write above must not leak the upstream socket
             release_instance(name)
 
 

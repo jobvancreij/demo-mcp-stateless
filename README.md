@@ -13,6 +13,7 @@ instance is dead before the answer arrives.
 git clone https://github.com/jobvancreij/demo-mcp-stateless
 cd demo-mcp-stateless
 ./run_demo.sh        # needs uv + Python >= 3.11; creates .venv on first run
+.venv/bin/python probes.py   # the four adversarial checks
 ```
 
 Binds `127.0.0.1:9000` (the gateway) and `127.0.0.1:9102+` (instances);
@@ -25,8 +26,9 @@ waiting for the reaper.
 | File          | Role |
 | ------------- | ---- |
 | `server.py`   | One MCP server on the official SDK. Serves BOTH eras: legacy handshake sessions and stateless 2026-07-28 requests. MRTR via `Resolve`/`Elicit` dependency injection, shared `RequestStateSecurity` key, an MCP Apps `ui://` boarding-pass card, SQLite-backed job handles, and the in-memory anti-pattern for contrast. |
-| `faas.py`     | The local serverless platform: zero warm instances, measured cold starts (real `uvicorn` processes), scale-out to 3, idle-reap to zero. Routes and logs by `Mcp-Method`/`Mcp-Name` headers only — never parses a body. `GET /faas/status` exposes the event log. |
+| `faas.py`     | The local serverless platform: zero warm instances, measured cold starts (real `uvicorn` processes), scale-out to 3, idle-reap to zero. Dispatches to whatever process is free and logs each request from the `Mcp-Method`/`Mcp-Name` headers alone — it never parses a body. `GET /faas/status` exposes the event log. |
 | `client.py`   | The narrated walkthrough (five acts, official SDK `Client` in both `mode="legacy"` and `mode="2026-07-28"`). |
+| `probes.py`   | The adversarial checks the walkthrough can't make, each actually executed: header/body mismatch → `-32020`, the `requestState` blob decrypted, a tampered-argument replay refused, and `RequestStateSecurity.ephemeral()` failing across instances. Starts its own servers on `:9201-9204`; no gateway involved. |
 | `run_demo.sh` | Starts the platform, runs the client, kills exactly the PID it started. |
 | `article.md`  | Companion Medium article draft. |
 | `docs/`       | The two article figures — old-vs-new request shape, and the MRTR timeline across instance death. SVG sources plus rendered PNGs; `docs/render.sh` rebuilds the PNGs with headless Chrome. |
@@ -57,10 +59,12 @@ waiting for the reaper.
 
 Server and client are the unmodified official SDK, so the wire format is
 the SDK's real 2026-07-28 implementation (and its real legacy
-implementation in Act 1). The platform is the toy part: a ~180-line
+implementation in Act 1). The platform is the toy part: a ~200-line
 process manager standing in for Lambda/Cloud Run/Workers. Out of scope:
 OAuth, `Origin` validation hardening, SSE streaming responses,
-`subscriptions/listen`.
+`subscriptions/listen` — note that last one still exists in this revision,
+so server-to-client *notifications* were reshaped, not deleted; what MRTR
+replaced is the tool-scoped server-initiated request.
 
 Two consequences of `json_response=True` (every reply a plain JSON
 object, which keeps the gateway trivially bufferable) are worth naming.

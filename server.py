@@ -29,6 +29,7 @@ What lives where:
 Run:  INSTANCE=i1 PORT=9101 .venv/bin/python server.py
 """
 
+import contextlib
 import os
 import sqlite3
 import time
@@ -40,7 +41,7 @@ import uvicorn
 from pydantic import BaseModel
 
 from mcp.server.apps import Apps
-from mcp.server.mcpserver import Context, MCPServer
+from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.resolve import Elicit, Resolve
 from mcp.server.request_state import RequestStateSecurity
 
@@ -59,13 +60,24 @@ REQUEST_STATE_KEY = "0d2f9c4b1a6e8d3c5b7a9f1e0c2d4b6a8e0f2a4c6e8b0d2f4a6c8e0b2d4
 NAIVE_JOBS: dict[str, str] = {}  # the anti-pattern: per-process memory
 
 
-def db() -> sqlite3.Connection:
+@contextlib.contextmanager
+def db():
+    """A committed, closed connection to the shared job store.
+
+    `with sqlite3.connect(...) as conn` only commits — it does NOT close — so
+    this wraps both. Any instance can open it; that is the whole point of
+    Act 4.
+    """
     conn = sqlite3.connect(DB_PATH, timeout=5)
-    conn.execute(
-        "CREATE TABLE IF NOT EXISTS jobs (handle TEXT PRIMARY KEY,"
-        " topic TEXT, created_by TEXT, ready_at REAL)"
-    )
-    return conn
+    try:
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS jobs (handle TEXT PRIMARY KEY,"
+            " topic TEXT, created_by TEXT, ready_at REAL)"
+        )
+        with conn:
+            yield conn
+    finally:
+        conn.close()
 
 
 # --- MCP Apps: an HTML card the host renders in an iframe ----------------
@@ -137,9 +149,18 @@ def boarding_pass(reference: str, passenger: str) -> BoardingPass:
 
 # --- The server ----------------------------------------------------------
 
+# REQUEST_STATE_MODE=ephemeral swaps in a per-process key — which is what the
+# SDK installs when you pass no policy at all. probes.py uses it to show the
+# failure that default produces the moment a second instance exists.
+SECURITY = (
+    RequestStateSecurity.ephemeral(ttl=600)
+    if os.environ.get("REQUEST_STATE_MODE") == "ephemeral"
+    else RequestStateSecurity(keys=[REQUEST_STATE_KEY], ttl=600)
+)
+
 server = MCPServer(
     "flight-desk",
-    request_state_security=RequestStateSecurity(keys=[REQUEST_STATE_KEY], ttl=600),
+    request_state_security=SECURITY,
     extensions=[apps],
 )
 

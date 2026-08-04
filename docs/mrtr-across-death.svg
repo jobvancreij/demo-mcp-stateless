@@ -49,7 +49,7 @@
   <!-- i6 alive bar : t=6s .. -->
   <rect x="955" y="418" width="195" height="28" rx="6" fill="#ffffff" stroke="#14213d" stroke-width="1.4"/>
   <text x="969" y="437" class="wiremut" fill="#14213d">i6 alive</text>
-  <text x="1150" y="470" class="wiremut" text-anchor="end">COLD-START 466ms</text>
+  <text x="1150" y="470" class="wiremut" text-anchor="end">COLD-START 1203ms</text>
   <text x="1150" y="486" class="wiremut" text-anchor="end">born 2s after i5 died</text>
 
   <!-- round 1 : client -> i5 -->

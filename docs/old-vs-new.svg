@@ -39,7 +39,7 @@
   <rect x="392" y="146" width="172" height="152" rx="10" class="box"/>
   <text x="410" y="172" class="lbl">i1</text>
   <line x1="392" y1="186" x2="564" y2="186" class="rule"/>
-  <text x="410" y="209" class="wiremut">session 6c57…</text>
+  <text x="410" y="209" class="wiremut">session 2082d4a5…</text>
   <text x="410" y="231" class="wiremut">SSE stream open</text>
   <text x="410" y="253" class="wiremut">negotiated caps</text>
   <text x="410" y="275" class="wiremut">your tool state</text>
@@ -80,10 +80,10 @@
   <text x="1010" y="220" class="lbl">i2</text>
 
   <rect x="992" y="278" width="172" height="44" rx="10" class="box"/>
-  <text x="1010" y="306" class="lbl">i7</text>
+  <text x="1010" y="306" class="lbl">i3</text>
 
   <rect x="992" y="410" width="172" height="44" rx="10" class="box"/>
-  <text x="1010" y="438" class="lbl">i9</text>
+  <text x="1010" y="438" class="lbl">i5</text>
 
   <path d="M705,214 H986" class="arrow" marker-end="url(#a)"/>
   <text x="715" y="197" class="wire">tools/list</text>

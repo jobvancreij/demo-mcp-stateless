@@ -3,4 +3,11 @@ name = "demo-mcp-stateless"
 version = "1.0.0"
 description = "Old vs new MCP on a local serverless platform, using the official SDK"
 requires-python = ">=3.11"
-dependencies = ["mcp==2.0.0", "uvicorn>=0.30"]
+# anyio/pydantic/mcp-types arrive transitively via `mcp`, but the demo imports
+# them directly, so they are declared directly.
+dependencies = [
+    "mcp==2.0.0",
+    "anyio>=4.9",
+    "pydantic>=2.12",
+    "uvicorn>=0.31.1",
+]

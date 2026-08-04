@@ -175,7 +175,9 @@ async def main():
         say("extension — its tool definition carries _meta.ui.resourceUri, and")
         say("hosts that support MCP Apps render the tool's result as a card.\n")
         tools = await modern.list_tools()
-        bp = next(t for t in tools.tools if t.name == "boarding_pass")
+        bp = next((t for t in tools.tools if t.name == "boarding_pass"), None)
+        if bp is None:
+            raise RuntimeError("server did not advertise the boarding_pass tool")
         say(f"tool _meta: {bp.meta}")
         r = await modern.call_tool(
             "boarding_pass", {"reference": "FD-2607", "passenger": "J. van Creij"})
