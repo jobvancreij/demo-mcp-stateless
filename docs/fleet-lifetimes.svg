@@ -1,0 +1,134 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="700" height="660" viewBox="0 0 700 660" font-family="Inter, 'Helvetica Neue', Helvetica, Arial, sans-serif">
+  <style>
+    .kicker { font-size: 12.5px; letter-spacing: 1.7px; fill: #8a8578; font-weight: 600; }
+    .title  { font-size: 22px; fill: #14213d; font-weight: 700; }
+    .inst   { font-size: 13px; fill: #14213d; font-weight: 700; font-family: 'DejaVu Sans Mono', Menlo, Consolas, monospace; }
+    .wiremut{ font-size: 11.5px; fill: #8a8578; font-family: 'DejaVu Sans Mono', Menlo, Consolas, monospace; }
+    .actno  { font-size: 12px; fill: #7d7768; font-weight: 700; }
+    .tick   { stroke: #cfc9bc; stroke-width: 1; }
+    .foot   { font-size: 13px; fill: #5c5648; }
+    .alive  { fill: #ffffff; stroke: #14213d; stroke-width: 1.4; }
+    .cold   { fill: #f0ece2; stroke: #14213d; stroke-width: 1.1; stroke-dasharray: 3 3; }
+  </style>
+
+  <rect width="700" height="660" fill="#faf8f4"/>
+
+  <text x="40" y="52" class="kicker">ONE RUN · 36 SECONDS · NOTHING WARM AT THE START</text>
+  <text x="40" y="82" class="title">Eight processes were born. Seven were</text>
+  <text x="40" y="110" class="title">killed. Only the old protocol minded.</text>
+
+  <!-- act bands: x = 90 + t*15 -->
+  <g>
+    <!-- Act boundaries are approximate on purpose. Four instances (i2, i5, i6,
+         i8) serve calls on both sides of one, and at 15px/s the two calls can
+         be 0.1s apart — closer than a band edge can be drawn. Snapping the
+         bands to instance births would look tidier and say something the run
+         does not support, so the footnote carries the caveat instead. -->
+    <rect x="210" y="150" width="120" height="300" fill="#f2eee5"/>
+    <rect x="430" y="150" width="200" height="300" fill="#f2eee5"/>
+    <g class="actno" text-anchor="middle">
+      <text x="150" y="166">1</text>
+      <text x="270" y="166">2</text>
+      <text x="375" y="166">3</text>
+      <text x="517" y="166">4</text>
+      <text x="637" y="166">5</text>
+    </g>
+  </g>
+
+  <!-- instance lanes: row i -> y = 186 + i*33 -->
+  <g>
+    <!-- i1 : born t=0 (731ms), reaped t=4 -->
+    <text x="76" y="196" class="inst" text-anchor="end">i1</text>
+    <rect x="90" y="184" width="11" height="16" rx="4" class="cold"/>
+    <rect x="101" y="184" width="49" height="16" rx="4" class="alive"/>
+    <g stroke="#b3261e" stroke-width="2" stroke-linecap="round">
+      <line x1="152" y1="185" x2="163" y2="199"/><line x1="163" y1="185" x2="152" y2="199"/>
+    </g>
+
+    <!-- i2 : born t=7 (834ms), reaped t=12 -->
+    <text x="76" y="229" class="inst" text-anchor="end">i2</text>
+    <rect x="195" y="217" width="13" height="16" rx="4" class="cold"/>
+    <rect x="208" y="217" width="62" height="16" rx="4" class="alive"/>
+    <g stroke="#b3261e" stroke-width="2" stroke-linecap="round">
+      <line x1="272" y1="218" x2="283" y2="232"/><line x1="283" y1="218" x2="272" y2="232"/>
+    </g>
+
+    <!-- i3 : born t=8 (1306ms), reaped t=14 -->
+    <text x="76" y="262" class="inst" text-anchor="end">i3</text>
+    <rect x="210" y="250" width="20" height="16" rx="4" class="cold"/>
+    <rect x="230" y="250" width="70" height="16" rx="4" class="alive"/>
+    <g stroke="#b3261e" stroke-width="2" stroke-linecap="round">
+      <line x1="302" y1="251" x2="313" y2="265"/><line x1="313" y1="251" x2="302" y2="265"/>
+    </g>
+
+    <!-- i4 : born t=8 (1366ms), reaped t=14 -->
+    <text x="76" y="295" class="inst" text-anchor="end">i4</text>
+    <rect x="210" y="283" width="21" height="16" rx="4" class="cold"/>
+    <rect x="231" y="283" width="69" height="16" rx="4" class="alive"/>
+    <g stroke="#b3261e" stroke-width="2" stroke-linecap="round">
+      <line x1="302" y1="284" x2="313" y2="298"/><line x1="313" y1="284" x2="302" y2="298"/>
+    </g>
+
+    <!-- i5 : born t=16 (568ms), reaped t=20 -->
+    <text x="76" y="328" class="inst" text-anchor="end">i5</text>
+    <rect x="330" y="316" width="9" height="16" rx="4" class="cold"/>
+    <rect x="339" y="316" width="51" height="16" rx="4" class="alive"/>
+    <g stroke="#b3261e" stroke-width="2" stroke-linecap="round">
+      <line x1="392" y1="317" x2="403" y2="331"/><line x1="403" y1="317" x2="392" y2="331"/>
+    </g>
+
+    <!-- i6 : born t=22 (487ms), reaped t=27 -->
+    <text x="76" y="361" class="inst" text-anchor="end">i6</text>
+    <rect x="420" y="349" width="7" height="16" rx="4" class="cold"/>
+    <rect x="427" y="349" width="68" height="16" rx="4" class="alive"/>
+    <g stroke="#b3261e" stroke-width="2" stroke-linecap="round">
+      <line x1="497" y1="350" x2="508" y2="364"/><line x1="508" y1="350" x2="497" y2="364"/>
+    </g>
+
+    <!-- i7 : born t=29 (507ms), reaped t=33 -->
+    <text x="76" y="394" class="inst" text-anchor="end">i7</text>
+    <rect x="525" y="382" width="8" height="16" rx="4" class="cold"/>
+    <rect x="533" y="382" width="52" height="16" rx="4" class="alive"/>
+    <g stroke="#b3261e" stroke-width="2" stroke-linecap="round">
+      <line x1="587" y1="383" x2="598" y2="397"/><line x1="598" y1="383" x2="587" y2="397"/>
+    </g>
+
+    <!-- i8 : born t=35 (487ms), still alive when the run ends -->
+    <text x="76" y="427" class="inst" text-anchor="end">i8</text>
+    <rect x="615" y="415" width="7" height="16" rx="4" class="cold"/>
+    <rect x="622" y="415" width="34" height="16" rx="4" class="alive"/>
+    <text x="662" y="427" class="wiremut" fill="#14213d">▸</text>
+  </g>
+
+  <!-- time axis -->
+  <line x1="90" y1="458" x2="660" y2="458" class="tick"/>
+  <g class="wiremut" text-anchor="middle">
+    <line x1="90" y1="454" x2="90" y2="462" class="tick"/><text x="90" y="476">0s</text>
+    <line x1="165" y1="454" x2="165" y2="462" class="tick"/><text x="165" y="476">5s</text>
+    <line x1="240" y1="454" x2="240" y2="462" class="tick"/><text x="240" y="476">10s</text>
+    <line x1="315" y1="454" x2="315" y2="462" class="tick"/><text x="315" y="476">15s</text>
+    <line x1="390" y1="454" x2="390" y2="462" class="tick"/><text x="390" y="476">20s</text>
+    <line x1="465" y1="454" x2="465" y2="462" class="tick"/><text x="465" y="476">25s</text>
+    <line x1="540" y1="454" x2="540" y2="462" class="tick"/><text x="540" y="476">30s</text>
+    <line x1="615" y1="454" x2="615" y2="462" class="tick"/><text x="615" y="476">35s</text>
+  </g>
+
+  <!-- legend -->
+  <g>
+    <rect x="40" y="500" width="14" height="12" rx="3" class="cold"/>
+    <text x="60" y="511" class="wiremut">cold start</text>
+    <rect x="150" y="500" width="14" height="12" rx="3" class="alive"/>
+    <text x="170" y="511" class="wiremut">alive</text>
+    <g stroke="#b3261e" stroke-width="2" stroke-linecap="round">
+      <line x1="252" y1="501" x2="262" y2="511"/><line x1="262" y1="501" x2="252" y2="511"/>
+    </g>
+    <text x="272" y="511" class="wiremut">reaped after 4s idle</text>
+  </g>
+  <text x="40" y="534" class="wiremut">acts: 1 legacy session · 2 stateless requests · 3 MRTR across death ·</text>
+  <text x="40" y="550" class="wiremut">4 durable state · 5 MCP Apps</text>
+
+  <text x="40" y="580" class="foot">The fleet falls to zero five times. Only act 2 ever holds three at once — that is</text>
+  <text x="40" y="598" class="foot">the cap, and it takes three concurrent calls to reach it. The last four seconds of</text>
+  <text x="40" y="616" class="foot">every reaped bar are idle: that is what kills it. Act edges are approximate —</text>
+  <text x="40" y="634" class="foot">i2, i5, i6 and i8 each answer calls on both sides of one.</text>
+</svg>

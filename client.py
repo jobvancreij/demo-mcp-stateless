@@ -11,6 +11,7 @@ only the protocol differs.
 """
 
 import json
+import os
 import time
 import urllib.request
 
@@ -19,6 +20,7 @@ import mcp_types as types
 from mcp.client import Client
 from mcp.shared.exceptions import MCPError
 
+HERE = os.path.dirname(os.path.abspath(__file__))
 MCP_URL = "http://127.0.0.1:9000/mcp"
 IDLE_TTL = 4.0
 _seen_events = 0
@@ -186,13 +188,18 @@ async def main():
         html, mime = rr.contents[0].text, rr.contents[0].mime_type
         say(f"resources/read ui://flight-desk/boarding-pass -> {mime}, "
             f"{len(html)} bytes")
-        rendered = html + (
-            "<script>render(" + json.dumps(r.structured_content) + ")</script>"
-        )
-        out = "boarding-pass.html"
+        # `</` is escaped because the tool result carries caller-supplied text
+        # (passenger) into a <script> block: a passenger named "</script>..."
+        # would otherwise close the block and run as markup. A real MCP Apps
+        # host passes this over postMessage and never interpolates it.
+        payload = json.dumps(r.structured_content).replace("</", "<\\/")
+        rendered = html + f"<script>render({payload})</script>"
+        # Next to the script, not in whatever directory it was invoked from.
+        out = os.path.join(HERE, "boarding-pass.html")
         with open(out, "w") as f:
             f.write(rendered)
-        say(f"Wrote {out} — data injected the way an MCP Apps host would feed")
+        say(f"Wrote {os.path.basename(out)} — data injected the way an MCP Apps"
+            " host would feed")
         say("it over the postMessage bridge. Open it in a browser.")
         platform_events()
 

@@ -37,8 +37,8 @@
   <rect x="430" y="112" width="186" height="152" rx="10" class="box"/>
   <text x="446" y="140" class="lbl">i1</text>
   <line x1="430" y1="154" x2="616" y2="154" class="rule"/>
-  <text x="446" y="180" class="wiremut">session 2082d4a5…</text>
-  <text x="446" y="204" class="wiremut">SSE stream open</text>
+  <text x="446" y="180" class="wiremut">session d1e44baa…</text>
+  <text x="446" y="204" class="wiremut">SSE stream (spec)</text>
   <text x="446" y="228" class="wiremut">negotiated caps</text>
   <text x="446" y="252" class="wiremut">your tool state</text>
 

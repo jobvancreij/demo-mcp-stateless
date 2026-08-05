@@ -1,0 +1,90 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="700" height="880" viewBox="0 0 700 880" font-family="Inter, 'Helvetica Neue', Helvetica, Arial, sans-serif">
+  <style>
+    .kicker { font-size: 12.5px; letter-spacing: 1.7px; fill: #8a8578; font-weight: 600; }
+    .title  { font-size: 22px; fill: #14213d; font-weight: 700; }
+    .panel  { font-size: 12.5px; letter-spacing: 1.3px; font-weight: 700; }
+    .wire   { font-size: 13px; fill: #14213d; font-family: 'DejaVu Sans Mono', Menlo, Consolas, monospace; }
+    .wiremut{ font-size: 12px; fill: #8a8578; font-family: 'DejaVu Sans Mono', Menlo, Consolas, monospace; }
+    .inst   { font-size: 14px; fill: #14213d; font-weight: 700; font-family: 'DejaVu Sans Mono', Menlo, Consolas, monospace; }
+    .arrow  { stroke: #14213d; stroke-width: 1.4; fill: none; }
+    .foot   { font-size: 13px; fill: #5c5648; }
+    .seal   { fill: #fdf4dd; stroke: #b8860b; stroke-width: 1.1; }
+    .sealtx { font-size: 12px; fill: #7a5c07; font-family: 'DejaVu Sans Mono', Menlo, Consolas, monospace; }
+    .code   { fill: #ffffff; stroke: #d9d3c6; stroke-width: 1; }
+    .box    { fill: #ffffff; stroke: #14213d; stroke-width: 1.5; }
+  </style>
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0.5 L9,5 L0,9.5 z" fill="#14213d"/>
+    </marker>
+    <marker id="ared" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0.5 L9,5 L0,9.5 z" fill="#b3261e"/>
+    </marker>
+    <g id="key">
+      <circle cx="0" cy="0" r="4.4" fill="none" stroke-width="2.2"/>
+      <path d="M4.2,0 H15 M11.5,0 V4.2 M15,0 V4.8" fill="none" stroke-width="2.2" stroke-linecap="round"/>
+    </g>
+  </defs>
+
+  <rect width="700" height="880" fill="#faf8f4"/>
+
+  <text x="40" y="52" class="kicker">THE ONE-LINE DEFAULT</text>
+  <text x="40" y="82" class="title">Who holds the key decides whether</text>
+  <text x="40" y="110" class="title">your fleet can finish what it started</text>
+
+  <!-- ======================= PANEL A: the shared key ======================= -->
+  <text x="40" y="166" class="panel" fill="#14213d">WHAT YOU HAVE TO WRITE</text>
+  <rect x="40" y="180" width="620" height="36" rx="6" class="code"/>
+  <text x="56" y="204" class="wire">RequestStateSecurity(keys=[SECRET])</text>
+
+  <text x="40" y="252" class="wiremut">round 1 seals it</text>
+  <text x="660" y="252" class="wiremut" text-anchor="end">round 2 lands here</text>
+  <rect x="218" y="258" width="224" height="22" rx="6" class="seal"/>
+  <text x="228" y="273" class="sealtx">sealed requestState</text>
+  <path d="M150,306 V282 H218" class="arrow"/>
+  <path d="M442,269 H510 V300" class="arrow" marker-end="url(#a)"/>
+
+  <rect x="40" y="308" width="270" height="74" rx="8" class="box"/>
+  <text x="60" y="336" class="inst">shared-a</text>
+  <text x="60" y="366" class="wiremut" fill="#7a5c07"><tspan dx="30">key from the store</tspan></text>
+  <g transform="translate(66,362)" stroke="#b8860b"><use href="#key"/></g>
+
+  <rect x="390" y="308" width="270" height="74" rx="8" class="box"/>
+  <text x="410" y="336" class="inst">shared-b</text>
+  <text x="410" y="366" class="wiremut" fill="#7a5c07"><tspan dx="30">the very same key</tspan></text>
+  <g transform="translate(416,362)" stroke="#b8860b"><use href="#key"/></g>
+
+  <text x="40" y="416" class="wire">✓ shared-b finishes the booking shared-a started</text>
+  <text x="40" y="436" class="wiremut">any instance can unseal any state — the fleet is fungible</text>
+
+  <line x1="40" y1="470" x2="660" y2="470" stroke="#e0dacd" stroke-width="1"/>
+
+  <!-- ==================== PANEL B: the omitted argument ==================== -->
+  <text x="40" y="510" class="panel" fill="#b3261e">WHAT YOU GET BY WRITING NOTHING</text>
+  <rect x="40" y="524" width="620" height="36" rx="6" class="code"/>
+  <text x="56" y="548" class="wiremut">MCPServer("flight-desk")   # no request_state_security=</text>
+
+  <text x="40" y="596" class="wiremut">minted by default-c</text>
+  <text x="660" y="596" class="wiremut" text-anchor="end">routed to default-d</text>
+  <rect x="218" y="602" width="224" height="22" rx="6" class="seal"/>
+  <text x="228" y="617" class="sealtx">sealed requestState</text>
+  <path d="M150,650 V626 H218" class="arrow"/>
+  <path d="M442,613 H510 V644" stroke="#b3261e" stroke-width="1.4" fill="none" marker-end="url(#ared)"/>
+
+  <rect x="40" y="652" width="270" height="74" rx="8" class="box"/>
+  <text x="60" y="680" class="inst">default-c</text>
+  <text x="60" y="710" class="wiremut" fill="#8a6bbf"><tspan dx="30">a key it made itself</tspan></text>
+  <g transform="translate(66,706)" stroke="#8a6bbf"><use href="#key"/></g>
+
+  <rect x="390" y="652" width="270" height="74" rx="8" class="box" stroke="#b3261e"/>
+  <text x="410" y="680" class="inst" fill="#b3261e">default-d</text>
+  <text x="410" y="710" class="wiremut" fill="#4a6fa5"><tspan dx="30">a different key</tspan></text>
+  <g transform="translate(416,706)" stroke="#4a6fa5"><use href="#key"/></g>
+
+  <text x="40" y="760" class="wire">✓ a retry that lands back on default-c succeeds</text>
+  <text x="40" y="780" class="wire" fill="#b3261e">✗ on default-d: -32602 Invalid or expired requestState</text>
+  <text x="40" y="800" class="wiremut" fill="#b3261e">the client did nothing wrong; the router chose the other process</text>
+
+  <text x="40" y="844" class="foot">Same code, same request, same answer — the only difference is which</text>
+  <text x="40" y="864" class="foot">process picked it up. Green on one replica, intermittent on two.</text>
+</svg>

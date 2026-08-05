@@ -53,8 +53,12 @@ STARTED_AT = time.time()
 # Every instance must hold the SAME key: round 1 of an MRTR exchange is
 # sealed by whichever instance answers it, and round 2 may be unsealed by
 # a different instance — possibly born after the first one was killed.
-# (In production: a secret store. RequestStateSecurity.ephemeral() is the
-# single-instance shortcut that would break exactly this demo.)
+#
+# DO NOT COPY THIS LINE. A literal key in a file in a public repo is the
+# anti-pattern this demo's own article warns about; it is written out here
+# only so that a reader can decrypt the blob in probes.py and see that it is
+# bookkeeping rather than a session. In production this comes from a secret
+# store, and the fleet reads it at startup.
 REQUEST_STATE_KEY = "0d2f9c4b1a6e8d3c5b7a9f1e0c2d4b6a8e0f2a4c6e8b0d2f4a6c8e0b2d4f6a8c"
 
 NAIVE_JOBS: dict[str, str] = {}  # the anti-pattern: per-process memory
@@ -149,20 +153,40 @@ def boarding_pass(reference: str, passenger: str) -> BoardingPass:
 
 # --- The server ----------------------------------------------------------
 
-# REQUEST_STATE_MODE=ephemeral swaps in a per-process key — which is what the
-# SDK installs when you pass no policy at all. probes.py uses it to show the
-# failure that default produces the moment a second instance exists.
-SECURITY = (
-    RequestStateSecurity.ephemeral(ttl=600)
-    if os.environ.get("REQUEST_STATE_MODE") == "ephemeral"
-    else RequestStateSecurity(keys=[REQUEST_STATE_KEY], ttl=600)
-)
+# Three ways to configure request-state security, so probes.py can run the
+# same tool against the two that matter (`shared` and `omitted`; `ephemeral`
+# is kept because it is what the SDK installs for `omitted`, and having it
+# named makes that equivalence testable by hand):
+#
+#   shared    (default here) an explicit key every instance holds — the only
+#             one of the three that survives a fleet.
+#   ephemeral an explicit per-process key.
+#   omitted   request_state_security= not passed AT ALL. This is the case the
+#             article tells readers to audit for, so the probe has to exercise
+#             the real thing rather than a stand-in: the SDK then installs
+#             ephemeral() itself (mcpserver/server.py: "if request_state_security
+#             is None: security = RequestStateSecurity.ephemeral()").
+REQUEST_STATE_MODE = os.environ.get("REQUEST_STATE_MODE", "shared")
+if REQUEST_STATE_MODE not in ("shared", "ephemeral", "omitted"):
+    # Refuse rather than fall through to the shared key: a typo would
+    # otherwise hand a probe that believes it is testing a FAILURE the one
+    # configuration that works, and it would report PASS.
+    raise SystemExit(
+        f"REQUEST_STATE_MODE={REQUEST_STATE_MODE!r} is not one of "
+        f"shared/ephemeral/omitted")
 
-server = MCPServer(
-    "flight-desk",
-    request_state_security=SECURITY,
-    extensions=[apps],
-)
+if REQUEST_STATE_MODE == "omitted":
+    server = MCPServer("flight-desk", extensions=[apps])
+else:
+    server = MCPServer(
+        "flight-desk",
+        request_state_security=(
+            RequestStateSecurity.ephemeral(ttl=600)
+            if REQUEST_STATE_MODE == "ephemeral"
+            else RequestStateSecurity(keys=[REQUEST_STATE_KEY], ttl=600)
+        ),
+        extensions=[apps],
+    )
 
 
 @server.tool()
@@ -185,6 +209,11 @@ class SeatChoice(BaseModel):
 
 
 def choose_seat(origin: str, destination: str) -> Elicit[SeatChoice]:
+    # THE RESOLVER is what re-runs: once per round trip, here in two different
+    # processes. The SDK's own words (mcpserver/resolve.py): "Resolver bodies
+    # themselves may re-run on each round; a recorded answer is consulted only
+    # when the body asks, never in place of running it."
+    print(f"[{INSTANCE}] choose_seat resolver running", flush=True)
     return Elicit(f"Booking {origin}->{destination}: window or aisle?", SeatChoice)
 
 
@@ -195,6 +224,17 @@ def book_flight(
     seat: Annotated[SeatChoice, Resolve(choose_seat)],
 ) -> str:
     """Book a flight; asks the user for a seat preference mid-call."""
+    # Prints exactly ONCE per exchange, on the final round, in whichever
+    # process happens to finish the job. The body is never entered while a
+    # question is outstanding: the framework resolves the arguments first and
+    # returns input_required instead (mcpserver/resolve.py: "the tool body is
+    # not run"). It is `choose_seat` above, not this, that runs twice.
+    #
+    # One caveat the demo makes visible in probes.py: "once per exchange" is
+    # not "once per answer". A client that replays the same sealed
+    # requestState inside its TTL starts a second exchange, and this body runs
+    # again — a second booking, from one answer to one question.
+    print(f"[{INSTANCE}] book_flight body entered", flush=True)
     return (
         f"Booked {origin}->{destination}, {seat.seat} seat, fare 437.00 EUR. "
         f"Finalized by instance '{INSTANCE}'. Reference: FD-{uuid.uuid4().hex[:6].upper()}"

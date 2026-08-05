@@ -1,17 +1,17 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="1200" height="720" viewBox="0 0 1200 720" font-family="Inter, 'Helvetica Neue', Helvetica, Arial, sans-serif">
+<svg xmlns="http://www.w3.org/2000/svg" width="700" height="950" viewBox="0 0 700 950" font-family="Inter, 'Helvetica Neue', Helvetica, Arial, sans-serif">
   <style>
-    .kicker { font-size: 11.5px; letter-spacing: 1.7px; fill: #8a8578; font-weight: 600; }
-    .title  { font-size: 21px; fill: #14213d; font-weight: 700; }
-    .lane   { font-size: 13.5px; fill: #14213d; font-weight: 700; }
-    .sub    { font-size: 12px; fill: #7d7768; }
-    .wire   { font-size: 12.5px; fill: #14213d; font-family: 'DejaVu Sans Mono', Menlo, Consolas, monospace; }
-    .wiremut{ font-size: 11.5px; fill: #8a8578; font-family: 'DejaVu Sans Mono', Menlo, Consolas, monospace; }
-    .arrow  { stroke: #14213d; stroke-width: 1.3; fill: none; }
-    .lanerule { stroke: #e0dacd; stroke-width: 1; }
+    .kicker { font-size: 12.5px; letter-spacing: 1.7px; fill: #8a8578; font-weight: 600; }
+    .title  { font-size: 22px; fill: #14213d; font-weight: 700; }
+    .lane   { font-size: 14px; fill: #14213d; font-weight: 700; }
+    .sub    { font-size: 12.5px; fill: #7d7768; }
+    .wire   { font-size: 13px; fill: #14213d; font-family: 'DejaVu Sans Mono', Menlo, Consolas, monospace; }
+    .wiremut{ font-size: 12px; fill: #8a8578; font-family: 'DejaVu Sans Mono', Menlo, Consolas, monospace; }
+    .arrow  { stroke: #14213d; stroke-width: 1.4; fill: none; }
+    .lanerule { stroke: #e0dacd; stroke-width: 1.2; }
     .tick   { stroke: #cfc9bc; stroke-width: 1; }
     .foot   { font-size: 13px; fill: #5c5648; }
     .seal   { fill: #fdf4dd; stroke: #b8860b; stroke-width: 1.1; }
-    .sealtx { font-size: 11.5px; fill: #7a5c07; font-family: 'DejaVu Sans Mono', Menlo, Consolas, monospace; }
+    .sealtx { font-size: 12px; fill: #7a5c07; font-family: 'DejaVu Sans Mono', Menlo, Consolas, monospace; }
   </style>
   <defs>
     <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
@@ -19,85 +19,101 @@
     </marker>
   </defs>
 
-  <rect width="1200" height="720" fill="#faf8f4"/>
+  <rect width="700" height="950" fill="#faf8f4"/>
 
-  <text x="56" y="76" class="kicker">ACT 3 · MULTI ROUND-TRIP REQUEST</text>
-  <text x="56" y="106" class="title">The process that answers never met the process that asked</text>
+  <text x="40" y="52" class="kicker">MULTI ROUND-TRIP REQUEST · ONE REAL RUN</text>
+  <text x="40" y="82" class="title">The process that answers</text>
+  <text x="40" y="110" class="title">never met the process that asked</text>
 
-  <!-- lane labels -->
-  <text x="56" y="184" class="lane">client</text>
-  <text x="56" y="316" class="lane">i5</text>
-  <text x="56" y="436" class="lane">i6</text>
+  <!-- lane headers -->
+  <text x="150" y="168" class="lane" text-anchor="middle">client</text>
+  <text x="390" y="168" class="lane" text-anchor="middle">i5</text>
+  <text x="610" y="168" class="lane" text-anchor="middle">i6</text>
 
-  <!-- lane baselines -->
-  <line x1="150" y1="180" x2="1150" y2="180" class="lanerule"/>
-  <line x1="150" y1="312" x2="1150" y2="312" class="lanerule"/>
-  <line x1="150" y1="432" x2="1150" y2="432" class="lanerule"/>
+  <!-- lane rules -->
+  <line x1="150" y1="182" x2="150" y2="840" class="lanerule"/>
+  <line x1="390" y1="182" x2="390" y2="840" class="lanerule"/>
+  <line x1="610" y1="182" x2="610" y2="840" class="lanerule"/>
 
-  <!-- i5 alive bar : t=0 .. t=4s -->
-  <rect x="150" y="298" width="537" height="28" rx="6" fill="#ffffff" stroke="#14213d" stroke-width="1.4"/>
-  <text x="164" y="317" class="wiremut" fill="#14213d">i5 alive</text>
-
-  <!-- i5 death -->
-  <g stroke="#b3261e" stroke-width="2.4" stroke-linecap="round">
-    <line x1="676" y1="300" x2="698" y2="324"/>
-    <line x1="698" y1="300" x2="676" y2="324"/>
-  </g>
-  <text x="706" y="309" class="wire" fill="#b3261e">REAPED</text>
-  <text x="706" y="325" class="wiremut" fill="#b3261e">idle 4s — the question is still open</text>
-
-  <!-- i6 alive bar : t=6s .. -->
-  <rect x="955" y="418" width="195" height="28" rx="6" fill="#ffffff" stroke="#14213d" stroke-width="1.4"/>
-  <text x="969" y="437" class="wiremut" fill="#14213d">i6 alive</text>
-  <text x="1150" y="470" class="wiremut" text-anchor="end">COLD-START 1203ms</text>
-  <text x="1150" y="486" class="wiremut" text-anchor="end">born 2s after i5 died</text>
-
-  <!-- round 1 : client -> i5 -->
-  <path d="M178,188 V292" class="arrow" marker-end="url(#a)"/>
-  <text x="188" y="214" class="wire">tools/call book_flight</text>
-  <text x="188" y="230" class="wiremut">{ origin: AMS, destination: TYO }</text>
-
-  <!-- round 1 reply : i5 -> client -->
-  <path d="M330,292 V188" class="arrow" marker-end="url(#a)"/>
-  <text x="340" y="258" class="wire">resultType: input_required</text>
-
-  <rect x="340" y="266" width="228" height="22" rx="6" class="seal"/>
-  <text x="350" y="281" class="sealtx">+ sealed requestState</text>
-
-  <!-- request ends -->
-  <line x1="330" y1="150" x2="330" y2="180" stroke="#b8860b" stroke-width="1" stroke-dasharray="3 3"/>
-  <text x="338" y="146" class="wiremut" fill="#9a7209">HTTP request ENDS — no stream, no waiting process</text>
-
-  <!-- user thinking bracket on the client lane -->
-  <path d="M330,116 H955" stroke="#cfc9bc" stroke-width="1" fill="none"/>
-  <path d="M330,116 V126 M955,116 V126" stroke="#cfc9bc" stroke-width="1"/>
-  <rect x="540" y="105" width="206" height="22" rx="6" fill="#faf8f4"/>
-  <text x="643" y="121" class="sub" text-anchor="middle">the user thinks for 6 seconds</text>
-
-  <!-- round 2 : client -> i6 -->
-  <path d="M990,188 V412" class="arrow" marker-end="url(#a)"/>
-  <text x="676" y="368" class="wire">retry: same arguments</text>
-  <rect x="676" y="376" width="290" height="22" rx="6" class="seal"/>
-  <text x="686" y="391" class="sealtx">+ the same sealed requestState</text>
-
-  <!-- round 2 reply -->
-  <path d="M1075,412 V188" class="arrow" marker-end="url(#a)"/>
-  <text x="1150" y="150" class="wire" text-anchor="end">Booked AMS-&gt;TYO,</text>
-  <text x="1150" y="166" class="wire" text-anchor="end">window seat</text>
-
-  <!-- time axis -->
-  <line x1="150" y1="510" x2="1150" y2="510" class="tick"/>
-  <g class="wiremut" text-anchor="middle">
-    <line x1="150" y1="506" x2="150" y2="514" class="tick"/><text x="150" y="530">0s</text>
-    <line x1="284" y1="506" x2="284" y2="514" class="tick"/><text x="284" y="530">1s</text>
-    <line x1="418" y1="506" x2="418" y2="514" class="tick"/><text x="418" y="530">2s</text>
-    <line x1="552" y1="506" x2="552" y2="514" class="tick"/><text x="552" y="530">3s</text>
-    <line x1="687" y1="506" x2="687" y2="514" class="tick"/><text x="687" y="530">4s</text>
-    <line x1="821" y1="506" x2="821" y2="514" class="tick"/><text x="821" y="530">5s</text>
-    <line x1="955" y1="506" x2="955" y2="514" class="tick"/><text x="955" y="530">6s</text>
-    <line x1="1089" y1="506" x2="1089" y2="514" class="tick"/><text x="1089" y="530">7s</text>
+  <!-- time axis: 88px = 1 second, t=0 at y=210 -->
+  <line x1="96" y1="200" x2="96" y2="838" class="tick"/>
+  <g class="wiremut" text-anchor="end">
+    <line x1="92" y1="210" x2="100" y2="210" class="tick"/><text x="84" y="214">0s</text>
+    <line x1="92" y1="298" x2="100" y2="298" class="tick"/><text x="84" y="302">1s</text>
+    <line x1="92" y1="386" x2="100" y2="386" class="tick"/><text x="84" y="390">2s</text>
+    <line x1="92" y1="474" x2="100" y2="474" class="tick"/><text x="84" y="478">3s</text>
+    <line x1="92" y1="562" x2="100" y2="562" class="tick"/><text x="84" y="566">4s</text>
+    <line x1="92" y1="650" x2="100" y2="650" class="tick"/><text x="84" y="654">5s</text>
+    <line x1="92" y1="738" x2="100" y2="738" class="tick"/><text x="84" y="742">6s</text>
+    <line x1="92" y1="826" x2="100" y2="826" class="tick"/><text x="84" y="830">7s</text>
   </g>
 
-  <text x="56" y="566" class="foot">Two independent HTTP requests. i6 unseals the blob with the key every instance shares, and finishes the booking —</text>
-  <text x="56" y="586" class="foot">the tool author wrote no retry logic, and no process was kept alive to remember the question.</text>
+  <!-- i5: serving only until it answers, then IDLE — which is what gets it
+       reaped. Drawing the whole 4s as "serving" would argue against the
+       caption 30px to its left ("no waiting process"). -->
+  <rect x="377" y="210" width="26" height="56" rx="8" fill="#ffffff" stroke="#14213d" stroke-width="1.5"/>
+  <!-- Idle must NOT reuse the dashed beige pill: that is exactly how a cold
+       start is drawn here and in the fleet figure's legend, and a reader who
+       saw that one would read this as a 3.4-second cold start. Solid outline,
+       no fill, plus the label. -->
+  <rect x="377" y="266" width="26" height="300" rx="8" fill="none" stroke="#cfc9bc"
+        stroke-width="1.2"/>
+  <text x="416" y="392" class="wiremut">i5 is idle here —</text>
+  <text x="416" y="408" class="wiremut">nothing is waiting</text>
+  <text x="416" y="424" class="wiremut">for the answer</text>
+
+  <!-- round 1 request -->
+  <path d="M156,210 H371" class="arrow" marker-end="url(#a)"/>
+  <text x="158" y="203" class="wire">tools/call book_flight</text>
+  <text x="158" y="228" class="wiremut">{ AMS -&gt; TYO }</text>
+
+  <!-- round 1 reply -->
+  <path d="M371,262 H156" class="arrow" marker-end="url(#a)"/>
+  <text x="158" y="255" class="wire">input_required</text>
+  <rect x="158" y="270" width="176" height="21" rx="6" class="seal"/>
+  <text x="167" y="285" class="sealtx">+ sealed requestState</text>
+  <text x="158" y="309" class="wiremut" fill="#9a7209">HTTP request ENDS — no stream,</text>
+  <text x="158" y="325" class="wiremut" fill="#9a7209">no waiting process</text>
+
+  <!-- the wait -->
+  <path d="M133,262 V738" stroke="#cfc9bc" stroke-width="1" stroke-dasharray="4 4" fill="none"/>
+  <path d="M128,262 H138 M128,738 H138" stroke="#cfc9bc" stroke-width="1"/>
+  <text x="186" y="452" class="sub">the user thinks</text>
+  <text x="186" y="470" class="sub">for 6 seconds</text>
+
+  <!-- i5 reaped at t=4.05 -->
+  <g stroke="#b3261e" stroke-width="2.6" stroke-linecap="round">
+    <line x1="379" y1="556" x2="401" y2="578"/>
+    <line x1="401" y1="556" x2="379" y2="578"/>
+  </g>
+  <text x="416" y="562" class="wire" fill="#b3261e">REAPED · idle 4s</text>
+  <text x="416" y="580" class="wiremut" fill="#b3261e">the question is</text>
+  <text x="416" y="596" class="wiremut" fill="#b3261e">still open</text>
+
+  <!-- round 2 at t=6.0: the retry arrives BEFORE i6 exists, and creates it -->
+  <text x="158" y="694" class="wire">retry: same arguments</text>
+  <rect x="158" y="702" width="248" height="21" rx="6" class="seal"/>
+  <text x="167" y="717" class="sealtx">+ the same sealed requestState</text>
+  <path d="M156,738 H591" class="arrow" marker-end="url(#a)"/>
+
+  <!-- i6: cold start (t=6.0 .. 6.49) THEN alive -->
+  <rect x="597" y="738" width="26" height="43" rx="8" fill="#f0ece2" stroke="#14213d"
+        stroke-width="1.2" stroke-dasharray="3 3"/>
+  <rect x="597" y="781" width="26" height="59" rx="8" fill="#ffffff" stroke="#14213d" stroke-width="1.5"/>
+  <text x="585" y="754" class="wiremut" text-anchor="end">cold start</text>
+  <text x="585" y="770" class="wiremut" text-anchor="end">487ms</text>
+
+  <!-- completion at t=6.5 -->
+  <path d="M591,782 H156" class="arrow" marker-end="url(#a)"/>
+  <text x="158" y="802" class="wire">Booked AMS-&gt;TYO, window seat</text>
+  <text x="158" y="820" class="wiremut">whole exchange 6.5s · two independent HTTP requests</text>
+
+  <!-- what the run actually printed -->
+  <rect x="40" y="864" width="620" height="62" rx="8" fill="#ffffff" stroke="#e0dacd" stroke-width="1"/>
+  <text x="54" y="885" class="wiremut" fill="#14213d">[i5] choose_seat resolver running</text>
+  <text x="404" y="885" class="wiremut">← round 1</text>
+  <text x="54" y="901" class="wiremut" fill="#14213d">[i6] choose_seat resolver running</text>
+  <text x="404" y="901" class="wiremut">← round 2, a new process</text>
+  <text x="54" y="917" class="wiremut" fill="#14213d">[i6] book_flight body entered</text>
+  <text x="404" y="917" class="wiremut">← the body runs ONCE</text>
 </svg>

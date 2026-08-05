@@ -9,8 +9,9 @@ don't belong in the narrated walkthrough:
   1. mirrored headers are enforced — lie in Mcp-Name and you get -32020;
   2. the requestState blob, decrypted, is bookkeeping and not a session;
   3. tamper with the arguments and the retry is refused on the request binding;
-  4. RequestStateSecurity.ephemeral() — the SDK's DEFAULT — breaks the moment
-     round 2 lands on a different instance.
+  4. a server built with request_state_security= OMITTED — the SDK fills it
+     with a per-process ephemeral key — breaks the moment round 2 lands on a
+     different instance.
 
 No gateway involved: this starts its own server processes on its own ports so
 each check names exactly which instance did what.
@@ -63,7 +64,7 @@ def sole_instance():
         yield
 
 
-def start(name: str, port: int, ephemeral: bool = False) -> subprocess.Popen:
+def start(name: str, port: int, mode: str = "shared") -> subprocess.Popen:
     """Start one instance, refusing to mistake anyone else's for ours.
 
     Connecting to the port is not proof of ownership: a second copy of this
@@ -74,15 +75,23 @@ def start(name: str, port: int, ephemeral: bool = False) -> subprocess.Popen:
     after.
     """
     with socket.socket() as probe:
+        # SO_REUSEADDR for the same reason faas.py's check sets it: uvicorn
+        # binds with it too, so without it this probe is stricter than the
+        # child it gates and back-to-back runs can be refused over a previous
+        # run's TIME_WAIT rather than over a real listener.
+        probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         try:
             probe.bind(("127.0.0.1", port))
         except OSError:
             raise RuntimeError(
                 f"port {port} is already in use — another probes.py or a "
                 f"leftover server is running; refusing to test against it")
-    env = {**os.environ, "INSTANCE": name, "PORT": str(port)}
-    if ephemeral:
-        env["REQUEST_STATE_MODE"] = "ephemeral"
+    # Set the mode explicitly rather than only when it is non-default: an
+    # operator with REQUEST_STATE_MODE exported would otherwise turn the
+    # shared-key servers into ephemeral ones, and probe 3 would "fail" for a
+    # reason this script would report as a request-binding rejection.
+    env = {**os.environ, "INSTANCE": name, "PORT": str(port),
+           "REQUEST_STATE_MODE": mode}
     proc = subprocess.Popen([PYTHON, os.path.join(HERE, "server.py")], env=env)
     deadline = time.monotonic() + 20
     while True:
@@ -145,11 +154,12 @@ def main() -> int:
     # fourth server still tears down the three already running.
     started: list[subprocess.Popen] = []
     try:
-        for args in (("shared-a", 9201, False), ("shared-b", 9202, False),
-                     ("ephem-c", 9203, True), ("ephem-d", 9204, True)):
-            started.append(start(args[0], args[1], args[2]))
-        print("started shared-a:9201 shared-b:9202 (shared key), "
-              "ephem-c:9203 ephem-d:9204 (per-process keys)")
+        for args in (("shared-a", 9201, "shared"), ("shared-b", 9202, "shared"),
+                     ("default-c", 9203, "omitted"),
+                     ("default-d", 9204, "omitted")):
+            started.append(start(*args))
+        print("started shared-a:9201 shared-b:9202 (one shared key), "
+              "default-c:9203 default-d:9204 (request_state_security= omitted)")
 
         # -- 1 ------------------------------------------------------------
         head("PROBE 1 — the mirrored headers are enforced, not decorative")
@@ -181,11 +191,19 @@ def main() -> int:
         for k, v in envelope.items():
             print(f"    {k:5} {v}")
         print(f"\n  ttl: exp - iat = {envelope['exp'] - envelope['iat']:.1f}s")
-        check("no route, no fare, no passenger — bookkeeping, not a session",
-              "AMS" not in json.dumps(envelope) and "TYO" not in json.dumps(envelope))
+        # Asserted on the envelope's SHAPE, not by grepping it for "AMS": the
+        # digests inside are base64url, "AMS" and "TYO" are valid base64url
+        # triplets, and a verification script that fails once every few
+        # thousand runs for no reason is worse than no check at all. The
+        # fields below are the whole vocabulary (request_state.py), and none
+        # of them is a place an argument value could hide.
+        check("no argument values inside — bookkeeping, not a session",
+              set(envelope) <= {"v", "iat", "exp", "m", "t", "a", "s", "aud", "p"})
         check("bound to the method and tool it was minted for",
               envelope.get("m") == "tools/call"
               and envelope.get("t") == "book_flight")
+        check("bound to an audience, so another server cannot redeem it",
+              envelope.get("aud") == "flight-desk")
         check("no principal claim (this transport is unauthenticated)",
               "p" not in envelope)
 
@@ -202,26 +220,50 @@ def main() -> int:
         check("shared-b completed a booking shared-a started", "Booked" in text,
               text)
 
+        print("\n  Now the honest retry AGAIN, unchanged, to a third recipient")
+        print("  (shared-a, which minted it). Nothing in the envelope marks it")
+        print("  as spent, so the question is whether expiry is the only")
+        print("  replay bound you get:")
+        r = post(9201, {**BOOK, **answer}, request_id=7)
+        replay = ((r["body"].get("result", {}).get("content") or [{}])[0]
+                  .get("text", ""))
+        replayed_ok = "Booked" in replay
+        check("replayable inside the TTL — a second booking, same answer"
+              if replayed_ok else
+              "refused on replay — the state is single-use after all",
+              True, replay or f"{r['body'].get('error', {}).get('message')}")
+
         print("\n  Now the same blob against tampered arguments (TYO -> LHR),")
-        print("  which is what a client rewriting the request would send:")
+        print("  which is what a client rewriting the request would send.")
+        print("  The wire error will not say why; watch the server's own log")
+        print("  above it, which names the reason ('request binding' here,")
+        print("  'unknown key' in probe 4):")
         tampered = {"name": "book_flight",
                     "arguments": {"origin": "AMS", "destination": "LHR"}}
         r = post(9202, {**tampered, **answer}, request_id=3)
         err = r["body"].get("error", {})
-        check("rejected on the request binding",
+        # Same instance, same blob, same answer as the retry that just
+        # succeeded: the destination is the only variable, so it is the only
+        # thing that can account for the refusal. The wire error itself cannot
+        # tell us — the SDK deliberately returns one frozen code and message
+        # for every rejection reason (expiry, audience, key, binding) and logs
+        # the real one server-side, so a client learns nothing by probing.
+        check("refused when the destination is the only thing changed",
               err.get("code") == -32602,
-              f"{err.get('code')}  {err.get('message')}")
+              f"{err.get('code')}  {err.get('message')}"
+              f"   (data: {err.get('data')})")
 
         # -- 4 ------------------------------------------------------------
-        head("PROBE 4 — ephemeral() is the SDK default, and it is a trap")
-        print("  ephem-c and ephem-d each hold a key generated at startup and")
-        print("  held only by that process — the policy MCPServer installs when")
-        print("  request_state_security= is omitted.\n")
+        head("PROBE 4 — the default you get by writing nothing is a trap")
+        print("  default-c and default-d were built by MCPServer(...) with NO")
+        print("  request_state_security argument at all — the line most people")
+        print("  will never write. The SDK fills it with ephemeral(), so each")
+        print("  process holds a key generated at its own startup.\n")
         r = post(9203, BOOK, request_id=4)
         eph_state = r["body"].get("result", {}).get("requestState")
         eph_asked = list(
             (r["body"].get("result", {}).get("inputRequests") or {}).keys())
-        check("ephem-c minted round-1 state", bool(eph_state))
+        check("default-c minted round-1 state", bool(eph_state))
         if not eph_state:
             return 1
         eph_answer = {
@@ -232,17 +274,17 @@ def main() -> int:
         r = post(9203, {**BOOK, **eph_answer}, request_id=5)
         text = ((r["body"].get("result", {}).get("content") or [{}])[0]
                 .get("text", ""))
-        check("retry on ephem-c (the minting instance) succeeds",
+        check("retry on default-c (the minting instance) succeeds",
               "Booked" in text, text)
 
         r = post(9204, {**BOOK, **eph_answer}, request_id=6)
         err = r["body"].get("error", {})
-        check("retry on ephem-d (any other instance) is refused",
+        check("retry on default-d (any other instance) is refused",
               err.get("code") == -32602,
               f"{err.get('code')}  {err.get('message')}")
         print("\n  Same code, same request, same answer — the only difference")
         print("  is which process picked it up. That is session affinity,")
-        print("  reintroduced by a default.")
+        print("  reintroduced by a line nobody wrote.")
 
     finally:
         for proc in started:
